@@ -3,7 +3,7 @@
 // The other waits in profileSlots.saved until it's switched to.
 const DEFAULT_PROFILE_NAMES = ['Profile 1', 'Profile 2'];
 
-const blankProfile = () => ({ contact: {}, employers: [], education: [], references: [], tools: [], customAnswers: [], skills: '', selfId: {}, coverLetterText: '' });
+const blankProfile = () => ({ contact: {}, employers: [], education: [], residences: [], languages: [], references: [], tools: [], customAnswers: [], skills: '', selfId: {}, coverLetterText: '' });
 
 const newProfileSlots = () => ({ active: 0, names: [...DEFAULT_PROFILE_NAMES], saved: [null, null] });
 

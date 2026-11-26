@@ -38,6 +38,7 @@ const INSTRUCTIONS = `Extract this resume into the JSON format. It will be used 
 
 - Use only what the resume states. Leave a field null rather than guessing, and never invent references, dates or contact details.
 - List employers and education most recent first. Keep each role at a company as its own employer entry.
+- If one education line names more than one degree ("Master of Social Work and Bachelor of Arts (Theatre)"), make a separate education entry for each degree, with its own degree and field, at the same school.
 - Write dates as YYYY-MM. If a date gives only a year, use YYYY-01 and say so in notes.
 - For a job marked "Present" or similar, set current to true and end to null.
 - Keep descriptions close to the resume's wording, as one plain-text block with one line per bullet.

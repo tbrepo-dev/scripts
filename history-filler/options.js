@@ -8,6 +8,7 @@ const SCHEMAS = {
     { key: 'zip', label: 'ZIP / postal code' },
     { key: 'country', label: 'Country' },
     { key: 'phone', label: 'Phone' },
+    { key: 'managed', label: 'Number of people managed (0 if none)' },
     { key: 'current', label: 'I currently work here', type: 'check' },
     { key: 'start', label: 'Start', type: 'month' },
     { key: 'end', label: 'End', type: 'month' },
@@ -15,12 +16,29 @@ const SCHEMAS = {
   ],
   education: [
     { key: 'school', label: 'School' },
+    {
+      key: 'schoolType', label: 'School type (blank works it out from the name and degree)', type: 'choice',
+      choices: ['University/College', 'Community College', 'Technical School', 'Trade School', 'High School'],
+    },
     { key: 'degree', label: 'Degree' },
     { key: 'field', label: 'Field of study' },
     { key: 'location', label: 'Location (City, State)' },
+    { key: 'unfinished', label: "I didn't finish this degree", type: 'check' },
     { key: 'start', label: 'Start', type: 'month' },
     { key: 'end', label: 'End', type: 'month' },
     { key: 'gpa', label: 'GPA' },
+  ],
+  languages: [
+    { key: 'language', label: 'Language (as a form spells it, such as English)' },
+    { key: 'speaking', label: 'Speaking', type: 'choice', choices: ['Beginner', 'Intermediate', 'Advanced'] },
+    { key: 'writing', label: 'Writing', type: 'choice', choices: ['Beginner', 'Intermediate', 'Advanced'] },
+  ],
+  residences: [
+    { key: 'city', label: 'City' },
+    { key: 'state', label: 'State' },
+    { key: 'country', label: 'Country' },
+    { key: 'start', label: 'Lived here from', type: 'month' },
+    { key: 'end', label: 'Until (blank = still here)', type: 'month' },
   ],
   tools: [
     { key: 'name', label: 'Skill, software or equipment (e.g. Excel, forklift)' },
@@ -65,12 +83,20 @@ const COMMON_QUESTIONS = [
   { key: 'sponsorship', label: 'Do you now, or will you ever, need visa sponsorship?', choices: YES_NO },
   { key: 'relocate', label: 'Are you open to relocating?', choices: YES_NO },
   { key: 'relocationSupport', label: 'Will you need relocation support (help paying to move)?', choices: YES_NO },
+  { key: 'relocateRegion', label: 'Region you would relocate to', choices: ['United States', 'Canada', 'Europe', 'Asia Pacific', 'Australia', 'Latin America and Caribbean', 'Middle East', 'Africa', 'Worldwide'] },
+  { key: 'relocateDuration', label: 'How long you would relocate for', choices: ['Permanent', 'Up to 3 months', '3 - 6 months', '1 - 3 years', '3 + years'] },
+  { key: 'travelAbroad', label: 'Can you travel outside your country?', choices: YES_NO },
+  { key: 'nonCompete', label: 'Are you bound by a non-compete agreement?', choices: YES_NO },
+  { key: 'outsideInterests', label: 'Have you worked for the company or an affiliate, or do you have outside business interests?', choices: YES_NO },
+  { key: 'govOfficial', label: 'Are you a relative or close friend of a government official with authority over the company?', choices: YES_NO },
+  { key: 'officialReferral', label: 'Were you referred by an official, regulator, customer or supplier?', choices: YES_NO },
   { key: 'over18', label: 'Are you at least 18?', choices: YES_NO },
   { key: 'pronouns', label: 'Pronouns', choices: ['He/Him', 'She/Her', 'They/Them', 'Decline to answer'] },
   { key: 'priorEmployment', label: 'Have you worked for this company, now or before?', choices: ['No'], preset: 'No' },
   { key: 'heardAbout', label: 'How did you hear about this job?', choices: ['LinkedIn, then Indeed, then Other'], preset: 'LinkedIn, then Indeed, then Other' },
+  { key: 'language', label: 'Preferred language of communication', choices: ['English'], preset: 'English' },
 ];
-const LISTS = ['employers', 'education', 'references', 'tools', 'customAnswers'];
+const LISTS = ['employers', 'education', 'languages', 'residences', 'references', 'tools', 'customAnswers'];
 const DECLINE = 'Decline to answer';
 const SELF_ID = [
   { key: 'gender', label: 'Gender identity', multi: true, choices: ['Man', 'Woman', 'Non-binary', DECLINE] },
@@ -117,12 +143,24 @@ function fieldEl(item, f) {
       save();
       const card = box.closest('.card');
       const end = card.querySelector('[data-key=end]');
-      if (end) end.disabled = box.checked;
+      if (end && f.key === 'current') end.disabled = box.checked;
     });
     label.append(box, f.label);
     return label;
   }
   label.textContent = f.label;
+  if (f.type === 'choice') {
+    const select = document.createElement('select');
+    select.dataset.key = f.key;
+    for (const c of ['', ...f.choices]) select.add(new Option(c, c));
+    select.value = item[f.key] || '';
+    select.addEventListener('change', () => {
+      item[f.key] = select.value;
+      save();
+    });
+    label.append(select);
+    return label;
+  }
   const input = document.createElement(f.type === 'area' ? 'textarea' : 'input');
   if (f.type !== 'area') input.type = f.type === 'month' ? 'month' : 'text';
   input.dataset.key = f.key;
@@ -291,7 +329,7 @@ function keepTypedDetails(job, previous) {
   const old = name && previous.find((p) => (p.company || '').trim().toLowerCase() === name);
   if (!old) return job;
   const out = { ...job };
-  for (const key of ['address', 'city', 'state', 'zip', 'phone']) {
+  for (const key of ['address', 'city', 'state', 'zip', 'phone', 'managed']) {
     if (!out[key] && old[key]) out[key] = old[key];
   }
   return out;
@@ -306,6 +344,12 @@ function applyParsed(parsed) {
     if (Array.isArray(parsed[list]) && parsed[list].length) next[list] = parsed[list];
   }
   next.employers = next.employers.map(splitLocation).map((job) => keepTypedDetails(job, profile.employers));
+  // A resume doesn't say the school type, so a chosen one is kept.
+  next.education = next.education.map((school) => {
+    const same = (a, b) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+    const old = profile.education.find((p) => p.schoolType && same(p.school, school.school));
+    return old && !school.schoolType ? { ...school, schoolType: old.schoolType } : school;
+  });
   if (parsed.skills) next.skills = parsed.skills;
   profile = next;
   renderAll();
@@ -502,6 +546,8 @@ const addTo = (list) => () => {
 };
 $('addEmployer').addEventListener('click', addTo('employers'));
 $('addSchool').addEventListener('click', addTo('education'));
+$('addLanguage').addEventListener('click', addTo('languages'));
+$('addResidence').addEventListener('click', addTo('residences'));
 $('addReference').addEventListener('click', addTo('references'));
 $('addTool').addEventListener('click', addTo('tools'));
 $('addAnswer').addEventListener('click', addTo('customAnswers'));

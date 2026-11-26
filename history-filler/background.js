@@ -135,7 +135,7 @@ async function fill(kind) {
   const results = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
     func: (opts) => window.__HF.run(opts),
-    args: [{ kind, items, overwrite, orderSites, siteMaps }],
+    args: [{ kind, items, overwrite, orderSites, siteMaps, residences: profile.residences || [] }],
   });
 
   const hits = results.map((r) => r.result).filter((r) => r && r.found);
