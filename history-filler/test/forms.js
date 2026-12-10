@@ -864,7 +864,25 @@ function sf(slow) {
   }
 }
 
-({ classic, react, bare, workable, sf, sfSlow: () => sf(true), rowsButton: () => rows('button'), rowsDiv: () => rows('div'), rowsShadow: () => rows('shadow'), rowsModal: () => rows('modal'), contact, contactSimple, jobcontact, selfid, dropdowns, wordings, livepage, questions, typeahead, uploads, shadow, uploadsAshby, uploadsCover, links, wipes, askedTwice, taughtq,
+// Google Forms: each question title is a role=heading that labels its box, and
+// checkboxes are divs. "Experience" in a title must not start a job section.
+function gforms() {
+  let n = 0;
+  const title = (t) => `<div role="heading" id="h${++n}">${t}</div>`;
+  const text = (t) => `<div role="listitem">${title(t)}<input type="text" aria-labelledby="h${n}" data-q="${t}"></div>`;
+  const checks = (t, opts) => `<div role="listitem">${title(t)}<div role="list" aria-labelledby="h${n}">${opts.map((o) =>
+    `<div role="listitem"><div role="checkbox" aria-checked="false" tabindex="0" aria-label="${o}" data-answer-value="${o}">[ ] ${o}</div></div>`).join('')}</div></div>`;
+  root.innerHTML = `<div role="list">${text('Total Experience as 3D Artist')}${text('Name')}${text('Email ID')}${text('Mobile Number')}
+    ${text('Portfolio Link')}${checks('comfortable in onsite work?', ['Yes', 'No'])}
+    ${checks("Proficiency  in Software's below", ['Maya', 'Blender', 'Substance Painter', 'Zbrush', 'Cinema 4D'])}
+    ${text('Salary expectations')}${text('Current monthly salary')}</div>`;
+  root.addEventListener('click', (e) => {
+    const box = e.target.closest('[role=checkbox]');
+    if (box) box.setAttribute('aria-checked', String(box.getAttribute('aria-checked') !== 'true'));
+  });
+}
+
+({ gforms, classic, react, bare, workable, sf, sfSlow: () => sf(true), rowsButton: () => rows('button'), rowsDiv: () => rows('div'), rowsShadow: () => rows('shadow'), rowsModal: () => rows('modal'), contact, contactSimple, jobcontact, selfid, dropdowns, wordings, livepage, questions, typeahead, uploads, shadow, uploadsAshby, uploadsCover, links, wipes, askedTwice, taughtq,
   peopleforce: () => peopleforce('EUR - Euro'), peopleforceUsd: () => peopleforce('USD - United States Dollar') })[form]();
 
 window.__profile = {

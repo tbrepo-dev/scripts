@@ -3,7 +3,7 @@
 (() => {
   // A tab keeps the copy it was first given even after the extension is reloaded,
   // so a newer build replaces the old one instead of being ignored.
-  const BUILD = "2026-11-05.8";
+  const BUILD = "2026-12-10.27";
   if (window.__HF && window.__HF.build === BUILD) return;
 
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
@@ -22,7 +22,7 @@
   // Keys that say which kind of block a field belongs to. Everything else
   // (dates, location, description) can appear in either kind.
   const KIND_OF = {
-    company: 'emp', title: 'emp', school: 'edu', degree: 'edu', field: 'edu', gpa: 'edu',
+    company: 'emp', title: 'emp', school: 'edu', degree: 'edu', field: 'edu', gpa: 'edu', schoolType: 'edu', fieldOther: 'edu', graduated: 'edu',
     refName: 'ref', refFirst: 'ref', refLast: 'ref', refTitle: 'ref', refCompany: 'ref',
     refPhone: 'ref', refEmail: 'ref', refRelationship: 'ref',
   };
@@ -115,7 +115,10 @@
       hidden.forEach((n) => n.remove());
     }
     clone.querySelectorAll('select,textarea,input,button,script,style').forEach((n) => n.remove());
-    return clone.textContent.replace(/\s+/g, ' ').trim();
+    const text = clone.textContent.replace(/\s+/g, ' ').trim();
+    // SuccessFactors writes each section's title inside the button that opens it.
+    if (!text && node.matches('h2.rcmFormSectionTitle') && onSuccessFactors()) return node.textContent.replace(/\s+/g, ' ').trim();
+    return text;
   }
 
   function hasControls(node) {
@@ -349,7 +352,7 @@
     if (/\bpreferred (first )?name\b|\bnick ?name\b|name you go by|name (you|you d) (like|prefer) to be called/.test(t)) return 'preferredName';
     if (/first name|given name|forename/.test(t)) return 'firstName';
     if (/last name|surname|family name/.test(t)) return 'lastName';
-    if (/^(full |your |legal )?name\b/.test(t)) return 'fullName';
+    if (/^\W*(full |your |legal )?name\b/.test(t)) return 'fullName';
     if (/e ?mail/.test(t)) return 'email';
     if (/area code/.test(t)) return 'phoneArea';
     if (/country code|dial(l?ing)? code|calling code|phone ?country/.test(t)) return 'phoneCountry';
@@ -357,7 +360,10 @@
     if (/linked ?in/.test(t)) return 'linkedin';
     if (/portfolio/.test(t)) return 'portfolio';
     if (/git ?hub/.test(t)) return 'github';
-    if (/website|personal (site|url)/.test(t)) return 'website';
+    // A lone "Website" box gets the portfolio (ArtStation) when the profile has one;
+    // only a "personal website" box asks for the other link. With no portfolio saved,
+    // the website fills in for it (see values.portfolio).
+    if (/website|personal (site|url)/.test(t)) return /personal/.test(t) ? 'website' : 'portfolio';
     if (/line 2|address 2|\bapt\b|suite/.test(t)) return null;
     if (/street|address/.test(t)) return 'address';
     if (/prefer|desired/.test(t)) return null;
@@ -383,7 +389,16 @@
   // The section a heading starts. Headings like "Apply for this job" name no
   // section but still end one, so "Experience" in a job ad above the form
   // doesn't swallow the form.
+  // Google Forms marks every question's title as a heading. "Total Experience
+  // as 3D Artist" asks for an answer; it doesn't start a work history section.
+  const isQuestionTitle = (node) => {
+    if (!node.id || node.getAttribute('role') !== 'heading') return false;
+    const item = node.closest('[role=listitem]');
+    return !!item && !!item.querySelector(`[aria-labelledby~="${CSS.escape(node.id)}"]`);
+  };
+
   function sectionAfter(node, text, section) {
+    if (isQuestionTitle(node)) return section;
     if (!text || text.length >= 60) return section;
     if (SECTION_BREAK.test(text)) return sectionOf(text);
     return node.matches('h1,h2,h3') ? 'other' : section;
@@ -400,6 +415,32 @@
     const d = describe(el);
     const mapped = siteMap && siteMap[signature(el, d)];
     if (mapped) return mapped === 'ignore' ? null : mapped;
+
+    if (section !== 'ref' && isDropdown(el)) {
+      // A "Current Employer?" Yes/No list isn't a second Company box (SuccessFactors).
+      if (/^\W*(is this (your )?)?current(ly)? (employer|employed here|job|position|role)\b[^?]{0,20}\?/i.test(d.raw)) return 'current';
+      // "Order experience from the most recent 1 to oldest 10".
+      if (/order (your )?(work )?experience|\border\b.*\bmost recent\b/i.test(d.raw)) return 'rank';
+    }
+
+    // A dropdown's text repeats its label and current choice, so it can run long.
+    if (section !== 'ref' && el.type !== 'checkbox' && el.type !== 'radio' && !isArea(el) && (d.raw.length < 70 || isDropdown(el)) && !d.raw.includes('?')
+      && /\b(number of|no\.? of) (people|employees|staff|direct reports) ?(managed|supervised)?\b|\b(people|employees|staff) (managed|supervised)\b|\bnumber managed\b/i.test(d.raw)) return 'managed';
+
+    if (section !== 'ref') {
+      // SuccessFactors: "Field of Study (choose other if field of study is not
+      // available)" is too long to read as a label, and has a typing box beside it.
+      if (isDropdown(el) && /^\W*(field of study|major)\b/i.test(d.raw)) return 'field';
+      // Its label, title and choice together can also run past that length.
+      if (isDropdown(el) && /^\W*degree (obtained|level|type)\b/i.test(d.raw)) return 'degree';
+      if (!isDropdown(el) && /^\W*other (field of study|major)\b/i.test(d.raw)) return 'fieldOther';
+      // "Was degree achieved?" is a Yes/No list, not a second Degree box.
+      if (isDropdown(el) && /\bwas\b.{0,20}\bdegree\b.{0,10}\b(achieved|obtained|completed|earned|awarded)\b|\bdid you graduate\b/i.test(d.raw)) return 'graduated';
+    }
+
+    // "School Type" is a kind of school, not a second School box.
+    if (section !== 'ref' && isDropdown(el)
+      && /\b(school|institution) type\b|\btype of (school|institution)\b/i.test(d.raw)) return 'schoolType';
 
     if (el.type === 'checkbox') {
       if (section === 'ref') return null;
@@ -448,6 +489,13 @@
       // react-select leaves a hidden "required" box beside each dropdown; it would
       // read as a second School and cut the real one off from its block.
       if (node.closest('[data-hf-ui]') || !isVisible(node) || isDecoy(node)) continue;
+      // A combobox draws its chevron as a second, nameless button beside the
+      // text box (Mercor). It is part of that box, and counting it as another
+      // Country cut every job short and pushed the rest of the form out of place.
+      if (node.tagName === 'BUTTON' && !node.id && !textOf(node) && !node.getAttribute('aria-label')) {
+        const group = node.closest('[role=group]');
+        if (group && group.querySelector('input[role=combobox]')) continue;
+      }
       if (node.matches(HEADING_SEL) && !node.matches(CONTROL_SEL)) {
         const t = textOf(node);
         // "Employment dates" inside a job shouldn't split it; only a change of
@@ -588,6 +636,43 @@
     return out;
   }
 
+  const onSuccessFactors = () => /(^|\.)successfactors\.(com|eu)$/.test(location.hostname);
+
+  // SuccessFactors titles its sections with plain bars, not headings. The title
+  // is the nearest short text before the button that names a section.
+  function sectionAbove(el) {
+    let node = el;
+    for (let level = 0; level < 10 && node && node !== document.body; level++, node = parentOf(node)) {
+      let sib = node.previousElementSibling;
+      for (let n = 0; sib && n < 5; n++, sib = sib.previousElementSibling) {
+        if (sib.querySelector('input,textarea,select')) continue;
+        const t = textOf(sib);
+        if (t && t.length < 60 && SECTION_BREAK.test(t)) return t;
+      }
+    }
+    return null;
+  }
+
+  // A closed section shows no fields and no Add, so click its bar to open it.
+  const SECTION_BAR = {
+    emp: /^(work experience|(previous )?employment( history)?|work history)( \(employment\))?$/i,
+    edu: /^((formal )?education( history)?|academic (history|background))$/i,
+  };
+  async function openSection(kind, siteMap) {
+    if (!onSuccessFactors() || !SECTION_BAR[kind]) return;
+    const named = (n) => SECTION_BAR[kind].test(textOf(n).replace(/^\W+/, '').trim());
+    const bar = deepAll('a,button,[role=button],div,span,h1,h2,h3,h4')
+      .find((n) => isVisible(n) && named(n) && ![...n.children].some(named));
+    if (!bar) return;
+    const open = () => scanKind(kind, siteMap).length || findAdd(kind, [], false, true);
+    // The bar's own button does the opening; a click on the title around it doesn't reach it.
+    const toggle = bar.querySelector('button,[aria-expanded]') || bar.closest('button,[aria-expanded]') || bar;
+    if (toggle.getAttribute('aria-expanded') === 'true') return;
+    realClick(toggle);
+    // Nothing appeared, so it was open already: put it back.
+    if (!await waitFor(open, 4000)) realClick(toggle);
+  }
+
   function findAdd(kind, blocks, loose, anyState) {
     const last = blocks.length ? blocks[blocks.length - 1] : null;
     const lastEl = last ? last.fields[last.order[last.order.length - 1]] : null;
@@ -604,7 +689,8 @@
         specific.push(el);
       } else if (adds.includes(el)) {
         const row = rowLabel(el, adds);
-        const heading = row && SECTION_BREAK.test(row) ? row : nearestSectionHeading(el);
+        const heading = row && SECTION_BREAK.test(row) ? row
+          : (onSuccessFactors() && sectionAbove(el)) || nearestSectionHeading(el);
         const inSection = heading ? SECTION_OF_KIND[kind].test(heading) : !!lastEl && isBefore(lastEl, el);
         if (inSection) generic.push(el);
       }
@@ -686,7 +772,8 @@
     // Patterns say what an answer means, for wordings nobody listed.
     for (const c of candidates) {
       if (c instanceof RegExp) {
-        const i = bare.findIndex((t) => c.test(t));
+        // "No Selection" is the empty choice, not a "No".
+        const i = bare.findIndex((t) => t !== 'no selection' && c.test(t));
         if (i >= 0) return i;
       }
     }
@@ -761,6 +848,60 @@
     return !!el.value.trim();
   }
 
+  const isSfList = (el) => el.matches('input.rcmpaginatedselectinput');
+
+  // SuccessFactors lists only count a choice that is clicked in the open list.
+  // Text typed into the box shows there but selects nothing, so the list is
+  // read as it opens, and typing is only for a choice further down a long one.
+  async function sfPick(el, candidates, typed, strict, fallback) {
+    const options = () => {
+      const list = byId(el, el.getAttribute('aria-controls'));
+      return list ? [...list.querySelectorAll(OPTION_SEL)].filter(isVisible) : [];
+    };
+    const find = (cands, strictly) => {
+      const list = options();
+      const i = matchOption(list.map((o) => o.innerText || o.textContent), cands, strictly);
+      return i < 0 ? null : list[i];
+    };
+    const open = async () => {
+      if (!options().length) realClick(el);
+      await waitFor(() => options().length, 4000);
+      await sleep(150);
+    };
+    const shut = async () => {
+      if (el.getAttribute('aria-expanded') === 'true') {
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      }
+      el.blur();
+      await sleep(150);
+    };
+    await open();
+    let hit = find(candidates, true);
+    // A list of 100 may be only the first page, so search it before settling
+    // for a looser match.
+    if (!hit && options().length >= 50) {
+      const words = [typed, ...candidates].filter((c, i, all) => typeof c === 'string' && c.length > 1 && all.indexOf(c) === i);
+      for (const word of words.slice(0, 3)) {
+        typeKeys(el, word);
+        hit = await waitFor(() => find(candidates, true), 3000);
+        if (hit) break;
+      }
+      if (!hit) {
+        typeKeys(el, '');
+        await shut();
+        await open();
+      }
+    }
+    if (!hit && !strict) hit = find(candidates, false);
+    if (!hit && fallback) hit = find(fallback, true);
+    if (hit) {
+      realClick(hit);
+      await sleep(300);
+    }
+    await shut();
+    return !!hit;
+  }
+
   // Opens a custom dropdown and clicks the option that matches. Many of these
   // redraw their list as you type, so options are read again after the typing
   // settles; the ones read before it are gone from the page by then.
@@ -788,6 +929,11 @@
   }
 
   async function pickOpen(el, candidates, typed, strict, fallback) {
+    // The list picked from a moment ago can still be on screen while it fades
+    // out (Mercor's year lists). Choosing from it would change that other box,
+    // so options showing before this box is opened don't count for it.
+    const stale = new Set(el.tagName === 'INPUT' || el.getAttribute('aria-expanded') === 'true'
+      ? [] : deepAll(OPTION_SEL).filter(isVisible));
     const owned = () => {
       const id = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
       const list = id && byId(el, id);
@@ -810,7 +956,7 @@
         }
         return false;
       };
-      return deepAll(OPTION_SEL).filter((o) => isVisible(o) && !besideOther(o));
+      return deepAll(OPTION_SEL).filter((o) => isVisible(o) && !stale.has(o) && !besideOther(o));
     };
     const choose = async (list, cands = candidates, strictly = strict) => {
       const i = matchOption(list.map((o) => o.innerText || o.textContent), cands, strictly);
@@ -917,6 +1063,48 @@
     });
   }
 
+  // Stands in for a pattern that matches the choice covering a count:
+  // "1-5", "6 to 10", "10+", "More than 20", "Less than 5".
+  function countRange(n) {
+    return Object.assign(/(?:)/, {
+      test(option) {
+        const t = String(option).toLowerCase();
+        const [a, b] = (t.match(/\d+/g) || []).map(Number);
+        if (a === undefined) return false;
+        if (b !== undefined) return n >= a && n <= b;
+        if (/more than|over|above|greater/.test(t)) return n > a;
+        if (/\+|or more|and (up|above)/.test(t)) return n >= a;
+        if (/less than|fewer than|under|below/.test(t)) return n < a;
+        if (/up to|or (less|fewer)/.test(t)) return n <= a;
+        return false;
+      },
+    });
+  }
+
+  // The kind of school, when its name or degree makes it plain.
+  function schoolTypeOf(item) {
+    const name = norm(item.school);
+    if (/\bcommunity college\b/.test(name)) return 'Community College';
+    if (/\bhigh school\b/.test(name) || /\bhigh school|\bged\b/.test(norm(item.degree))) return 'High School';
+    if (/\btrade school\b/.test(name)) return 'Trade School';
+    if (/\btechnical (school|college|institute)\b/.test(name)) return 'Technical School';
+    if (/\buniversity\b/.test(name) || /\b(bachelor|master|doctor|ph ?d|mba|mfa)/.test(norm(item.degree))) return 'University/College';
+    return '';
+  }
+
+  const spellings = (field) => (/theat(re|er)/i.test(field)
+    ? [String(field).replace(/theat(re|er)/i, (m, end) => (end.toLowerCase() === 're' ? 'Theater' : 'Theatre'))] : []);
+
+  // How a list of degree levels words this degree.
+  function degreeLevels(degree) {
+    const d = norm(degree);
+    if (/\b(master|mba|mfa|msw)/.test(d)) return ['Masters Degree', 'Master\'s Degree', 'Masters', /^master/];
+    if (/\b(bachelor|bfa|bsw)/.test(d)) return ['Bachelors Degree', 'Bachelor\'s Degree', 'Bachelors', /^bachelor/];
+    if (/\bassociate/.test(d)) return ['Associates', 'Associate\'s Degree', /^associate/];
+    if (/\b(doctor|ph ?d)/.test(d)) return ['Doctorate/PhD', 'Doctorate', /^doctor/];
+    return [];
+  }
+
   function valueFor(key, item, block) {
     const dm = /^(start|end)(Full|Month|Year)$/.exec(key);
     if (dm) {
@@ -924,6 +1112,23 @@
       const iso = item[side];
       if (!iso || (side === 'end' && item.current)) return null;
       return { date: iso, part };
+    }
+    if (key === 'rank') return item.rank ? { text: String(item.rank), strict: true } : null;
+    if (key === 'schoolType') {
+      const type = item.schoolType || schoolTypeOf(item);
+      if (!type) return null;
+      const alts = type === 'University/College'
+        ? ['University', 'College/University', 'College or University', 'College', /^(?!.*community).*\b(university|college)\b/] : [];
+      return { text: type, alts, strict: true };
+    }
+    if (key === 'managed') {
+      // Blank in the profile means unknown, so only a typed number is used.
+      const count = String(item.managed === undefined ? '' : item.managed).trim();
+      if (!count) return null;
+      if (!/^\d+$/.test(count)) return { text: count, strict: true };
+      const n = Number(count);
+      // A list with no zero choice (SuccessFactors) takes "N/A" for nobody.
+      return { text: count, alts: n ? [countRange(n)] : ['None', countRange(n), 'N/A', 'NA', 'Not applicable'], strict: true };
     }
     if (key.startsWith('ref')) {
       const name = (item.name || '').trim();
@@ -955,7 +1160,25 @@
     }
     // A dropdown of fields of study that doesn't list this one gets "Other".
     // With nothing written in the profile, a dropdown still gets "Other"; a typing box is left alone.
-    if (key === 'field') return item.field ? { text: String(item.field), other: true } : { text: 'Other', other: true, listOnly: true, strict: true };
+    // Where a list has no "Social Work", only a social-science choice will do;
+    // anything else, "Other" included, is left for the person.
+    if (key === 'field' && /^\s*social work\s*$/i.test(item.field || '')) {
+      return { text: String(item.field).trim(), alts: ['Social Science', 'Social Sciences', 'Social'], strict: true };
+    }
+    if (key === 'field') return item.field ? { text: String(item.field), alts: spellings(item.field), other: true } : { text: 'Other', other: true, listOnly: true, strict: true };
+    // The box for a field the list lacks stays empty when the list had it.
+    if (key === 'fieldOther') {
+      if (!item.field) return null;
+      const list = block && block.fields.field;
+      const shown = list ? norm(list.value || list.textContent) : '';
+      return [item.field, ...spellings(item.field)].some((f) => norm(f) === shown) ? null : { text: String(item.field) };
+    }
+    if (key === 'degree' && item.degree) return { text: String(item.degree), alts: degreeLevels(item.degree) };
+    if (key === 'graduated') {
+      if (item.unfinished) return { text: 'No', strict: true };
+      const now = new Date().toISOString().slice(0, 7);
+      return item.degree && item.end && !item.current && item.end <= now ? { text: 'Yes', strict: true } : null;
+    }
     return item[key] ? { text: String(item[key]) } : null;
   }
 
@@ -968,10 +1191,14 @@
     }
     // A phone box that shows only its country code ("+1") has no number yet.
     if (el.tagName === 'INPUT' && el.type === 'tel' && /^\+\d{1,3}\s*$/.test(el.value.trim())) return true;
+    // Text in a SuccessFactors list the site calls invalid was never selected.
+    if (el.tagName === 'INPUT' && isSfList(el) && el.getAttribute('aria-invalid') === 'true') return true;
     // A dropdown box showing "No Selection" or "Select…" has nothing chosen.
     if (el.tagName === 'INPUT' && el.getAttribute('role') === 'combobox' && /^\W*(no selection|select|choose|please select)\b[\s.\u2026]*$/i.test(el.value.trim())) return true;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return !el.value.trim();
     const t = (el.innerText || el.textContent || '').trim();
+    // A div dropdown (Rippling) shows "Select..." until something is chosen.
+    if (el.getAttribute('role') === 'combobox' && /^\W*(no selection|select|choose|please select)\b[\s.…]*$/i.test(t)) return true;
     return !t || (el.tagName === 'BUTTON' && /^(select|choose)/i.test(t));
   }
 
@@ -1140,6 +1367,7 @@
     }
     if (value.listOnly && el.tagName !== 'SELECT' && !isListboxWidget(el)) return false;
     if (el.tagName === 'SELECT') return setSelect(el, candidates, value.strict) || (!!value.other && setSelect(el, ['Other', 'Others'], true));
+    if (isSfList(el)) return sfPick(el, candidates, typed, value.strict, value.other ? ['Other', 'Others'] : null);
     if (isListboxWidget(el)) {
       const picked = await pickFromListbox(el, candidates, typed, value.strict, value.other ? ['Other', 'Others', 'Other (not listed)', 'Not listed'] : null);
       // SmartRecruiters reflects a committed choice onto the <spl-autocomplete>'s
@@ -1191,7 +1419,7 @@
 
   const KEY_LABEL = {
     company: 'Company', title: 'Job title', location: 'Location', city: 'City', state: 'State',
-    description: 'Description', current: 'Currently here', school: 'School', degree: 'Degree',
+    description: 'Description', current: 'Currently here', rank: 'Order number', managed: 'People managed', schoolType: 'School type', fieldOther: 'Other field of study', graduated: 'Degree achieved', school: 'School', degree: 'Degree',
     field: 'Field of study', gpa: 'GPA', startFull: 'Start date', startMonth: 'Start month',
     startYear: 'Start year', endFull: 'End date', endMonth: 'End month', endYear: 'End year',
     refName: 'Reference name', refFirst: 'Reference first name', refLast: 'Reference last name',
@@ -1226,7 +1454,21 @@
 
     // The checkbox goes first: it can add or remove the end-date fields.
     const box = block.fields.current;
-    if (box) {
+    if (box && box.type !== 'checkbox' && box.type !== 'radio') {
+      // The same question as a Yes/No list; "No" is what opens the end date.
+      if (isEmpty(box) || ((opts.overwrite || opts.profileWins) && box.dataset.hfWrote !== '1')) {
+        let ok = false;
+        try {
+          ok = await fillField(box, { text: item.current ? 'Yes' : 'No', strict: true });
+        } catch (e) {
+          ok = false;
+        }
+        if (ok) { res.filled++; box.dataset.hfWrote = '1'; } else res.flagged.push(`${prefix}: ${KEY_LABEL.current}`);
+        mark(box, ok);
+        await settle();
+        block = rescan() || block;
+      } else res.skipped++;
+    } else if (box) {
       if (box.checked !== !!item.current) {
         realClick(box);
         await sleep(120);
@@ -1247,7 +1489,14 @@
         const value = valueFor(key, item, block);
         if (!value) continue;
         done.set(key, el);
-        if (!opts.overwrite && !isEmpty(el)) {
+        // Already says this: typing it again only risks a redraw.
+        if ((opts.overwrite || opts.profileWins) && !isEmpty(el) && value.text && !value.date
+          && norm(el.value !== undefined ? el.value : el.textContent) === norm(value.text)) continue;
+        // profileWins: the site filled this entry from the resume, so the profile's
+        // value replaces the site's. A box this extension filled before is left
+        // alone, so anything the person changed by hand afterwards stays.
+        const keep = opts.profileWins ? el.dataset.hfWrote === '1' : !opts.overwrite;
+        if (keep && !isEmpty(el)) {
           res.skipped++;
           continue;
         }
@@ -1263,9 +1512,18 @@
           await sleep(20);
           if (!el.value || (value.date && digits(el.value) === '')) ok = false;
         }
+        // A SuccessFactors list with no such choice keeps the text typed to
+        // search it, which looks like an answer. Leave the box blank instead.
+        if (!ok && onSuccessFactors() && el.matches('input[role=combobox]') && el.value) {
+          setNativeValue(el, '');
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+          el.blur();
+        }
         if (ok) res.filled++;
         else res.flagged.push(`${prefix}: ${KEY_LABEL[key] || key}`);
         mark(el, ok);
+        if (ok) el.dataset.hfWrote = '1';
         if (ok && isDropdown(el)) usedDropdown = true;
         await sleep(15);
       }
@@ -1309,6 +1567,8 @@
     for (let i = 0; i < 6; i++) {
       const up = box && parentOf(box);
       if (!up || others.some((o) => up.contains(o))) break;
+      // On SuccessFactors a section's entries never lie outside the section.
+      if (onSuccessFactors() && box.classList && box.classList.contains('rcmFormSection')) break;
       box = up;
     }
     if (!box) return false;
@@ -1357,13 +1617,104 @@
     return { ...block, order, fields: Object.fromEntries(order.map((k) => [k, block.fields[k]])) };
   }
 
+  const anchorOf = (b) => b && b.fields[b.order[0]];
+  // A block whose name box (company, school, reference name) is still empty.
+  function isBlankEntry(kind, b) {
+    const f = b.fields;
+    const name = kind === 'emp' ? (f.company || f.title) : kind === 'edu' ? (f.school || f.degree) : (f.refName || f.refFirst);
+    return !name || isEmpty(name);
+  }
+
+  // SuccessFactors makes "jobs" out of headings inside a resume: a company that
+  // isn't in the profile, with no job title. Those can take a profile job.
+  // An entry with a title, or one this extension wrote, is never touched.
+  function isMisread(kind, b, items) {
+    if (kind !== 'emp' || !/(^|\.)successfactors\.(com|eu)$/.test(location.hostname)) return false;
+    const { company, title } = b.fields;
+    if (!company || !title || !isEmpty(title) || isEmpty(company) || company.dataset.hfWrote === '1') return false;
+    return !items.some((item) => sameCompany(company.value, item.company));
+  }
+
+  // One employer, however it's written: "Acme Labs (via Staffco)" is
+  // "Acme (Labs, Staffco)", and "North Wind" is "NorthWind".
+  function sameCompany(a, b) {
+    const words = (v) => norm(v).split(/[^\p{L}\p{N}]+/u).filter((w) => w && !/^(via|through|at|the|and|inc|llc|ltd|co|corp|corporation|company)$/.test(w));
+    const x = words(a);
+    const y = words(b);
+    if (!x.length || !y.length) return !!norm(a) && norm(a) === norm(b);
+    const [p, q] = [x.join(' '), y.join(' ')];
+    return p.includes(q) || q.includes(p) || x.join('') === y.join('') || [...x].sort().join(' ') === [...y].sort().join(' ');
+  }
+
+  // The open block on the page that is already this job or school, if any.
+  function entryOnPage(kind, item, blocks, claimed) {
+    const same = (a, b) => {
+      const x = norm(a);
+      const y = norm(b);
+      return !!x && !!y && (x === y || x.includes(y) || y.includes(x));
+    };
+    return blocks.find((b) => {
+      if (claimed.has(b.fields[b.order[0]])) return false;
+      const f = b.fields;
+      if (kind === 'emp') {
+        return f.company && sameCompany(f.company.value, item.company)
+          && (!f.title || !f.title.value || !item.title || same(f.title.value, item.title));
+      }
+      if (kind === 'edu') {
+        return f.school && same(f.school.value, item.school)
+          && (!f.degree || !f.degree.value || !item.degree || degreeStem(f.degree.value) === degreeStem(item.degree));
+      }
+      return false;
+    }) || null;
+  }
+
+  // Where the person lived while they held a job, for jobs that don't say.
+  // A resume rarely gives an employer's location, so the profile keeps a list
+  // of places lived with dates, and the one covering the middle of the job is used.
+  const monthIndex = (ym) => {
+    const m = /^(\d{4})-(\d{2})/.exec(String(ym || ''));
+    return m ? Number(m[1]) * 12 + Number(m[2]) - 1 : null;
+  };
+  function withResidence(item, residences) {
+    if (!residences || !residences.length) return item;
+    const start = monthIndex(item.start);
+    const end = item.current ? null : monthIndex(item.end);
+    if (start === null && end === null) return item;
+    const now = new Date().getFullYear() * 12 + new Date().getMonth();
+    const first = start === null ? end : start;
+    const last = item.current ? now : (end === null ? first : end);
+    const mid = Math.round((first + last) / 2);
+    const covers = residences.filter((r) => {
+      const from = monthIndex(r.start);
+      const to = monthIndex(r.end);
+      return (from === null || from <= mid) && (to === null || mid <= to);
+    });
+    if (!covers.length) return item;
+    // The most specific span wins when two overlap.
+    const span = (r) => (monthIndex(r.end) === null ? now : monthIndex(r.end)) - (monthIndex(r.start) === null ? 0 : monthIndex(r.start));
+    const home = covers.sort((a, b) => span(a) - span(b))[0];
+    const out = { ...item };
+    const hasPlace = item.city || item.location;
+    if (!hasPlace) {
+      if (home.city) out.city = home.city;
+      if (home.state && !item.state) out.state = home.state;
+    }
+    if (!item.country && home.country) out.country = home.country;
+    return out;
+  }
+
   // opts: { kind: 'emp'|'edu'|'ref', items: [...], overwrite: bool, siteMaps: {host: {sig: key}} }
   async function run(opts) {
-    // SmartRecruiters puts each new entry above the last, so adding the oldest
+    if (opts.kind === 'emp' && !opts.residenceApplied) {
+      const homes = opts.residences || (opts.profile && opts.profile.residences) || [];
+      // The profile lists newest first, so the place in it is the job's order number.
+      opts = { ...opts, items: opts.items.map((job, n) => ({ ...withResidence(job, homes), rank: n + 1, ownEntry: { ...job, rank: n + 1 } })), residenceApplied: true };
+    }
+    // SmartRecruiters and Mercor put each new entry above the last, so adding the oldest
     // first leaves the most recent on top. Other sites list in the order added.
     // The popup's checkbox sets this per site.
     const chosen = (opts.orderSites || {})[location.hostname];
-    const oldestFirst = chosen === undefined ? /(^|\.)smartrecruiters\.com$/.test(location.hostname) : chosen;
+    const oldestFirst = chosen === undefined ? /(^|\.)(smartrecruiters|mercor)\.com$/.test(location.hostname) : chosen;
     if (oldestFirst && !opts.reversed) {
       opts = { ...opts, items: [...opts.items].reverse(), reversed: true };
     }
@@ -1380,6 +1731,10 @@
       });
     }
     let blocks = scanKind(opts.kind, siteMap);
+    if (!blocks.length && !findAdd(opts.kind, blocks, false, true)) {
+      await openSection(opts.kind, siteMap);
+      blocks = scanKind(opts.kind, siteMap);
+    }
     if (!blocks.length && !findAdd(opts.kind, blocks, false, true)) {
       res.seen = addCandidates(true).map(buttonText).filter((t) => /\badd\b|^\+$/i.test(t) && t.length < 40).slice(0, 6);
       return res;
@@ -1405,8 +1760,35 @@
 
     const label = (item) => String(item.company || item.school || item.name || item.title || '?').slice(0, 24);
     const note = (i, what) => (res.log = res.log || []).push(`${label(opts.items[i])}: ${what}`);
+    // Some sites (Mercor) fill the job and school boxes from the uploaded resume
+    // and leave the rest blank. An entry that is already on the page as open
+    // fields still gets its empty boxes filled; only a closed, saved entry is left alone.
+    const claimed = new Set();
     for (let i = 0; i < opts.items.length; i++) {
-      const at = i - saved - listed;
+      let at = i - saved - listed;
+      const onPage = entryOnPage(opts.kind, opts.items[i], scanKind(opts.kind, siteMap), claimed);
+      if (onPage) {
+        const anchor = onPage.fields[onPage.order[0]];
+        claimed.add(anchor);
+        const again = () => scanKind(opts.kind, siteMap).find((b) => b.fields[b.order[0]] === anchor);
+        // The site wrote this entry from its own reading of the resume. The
+        // profile is what the person checked, so its values replace the site's;
+        // a place filled in from where they lived only goes in empty boxes.
+        const item = opts.items[i];
+        const own = item.ownEntry || item;
+        await fillBlock(onPage, own, { ...opts, profileWins: true, siteMap }, res, again);
+        // A start the profile doesn't have stays as the site read it from the
+        // resume, which is often wrong (Mercor puts the end year in both). Say so.
+        const startBox = onPage.fields.startYear || onPage.fields.startFull || onPage.fields.startMonth;
+        if (!own.start && startBox && !isEmpty(startBox) && startBox.dataset.hfWrote !== '1') {
+          (res.log = res.log || []).push(`${String(own.company || own.school || own.title || '?').slice(0, 24)}: no start date in your profile, so the site's start was left as it was`);
+        }
+        if (own !== item) {
+          await fillBlock(again() || onPage, item, { ...opts, overwrite: false, siteMap }, res, again);
+          res.blocks--;
+        }
+        continue;
+      }
       const addNow = findAdd(opts.kind, scanKind(opts.kind, siteMap), false, true);
       if (isListed(opts.kind, opts.items[i], addNow)) {
         listed++;
@@ -1415,6 +1797,13 @@
         continue;
       }
       blocks = scanKind(opts.kind, siteMap);
+      // The block in this entry's place may be another entry the page already
+      // had (or one filled above). Use a blank or misread block, or add a new one.
+      const usable = (b) => isBlankEntry(opts.kind, b) || isMisread(opts.kind, b, opts.items);
+      if (at < blocks.length && (claimed.has(anchorOf(blocks[at])) || !usable(blocks[at]))) {
+        const free = blocks.findIndex((b) => !claimed.has(anchorOf(b)) && usable(b));
+        at = free >= 0 ? free : blocks.length;
+      }
       if (at >= blocks.length) {
         // Add can stay greyed out for a few seconds after a Save, so wait for it.
         // A click that already produced nothing won't start working by repeating it.
@@ -1430,6 +1819,7 @@
           note(i, 'no Add button');
           break;
         }
+        const before = new Set(scanKind(opts.kind, siteMap).map(anchorOf));
         let grown = null;
         for (let click = 0; click < 3 && !grown; click++) {
           const target = findAdd(opts.kind, scanKind(opts.kind, siteMap)) || add;
@@ -1444,11 +1834,18 @@
         }
         await sleep(100);
         blocks = scanKind(opts.kind, siteMap);
+        // A site may put the new set of fields above the others. When exactly one
+        // block is new and the old ones are still there, that one is ours.
+        const added = blocks.map((b, n) => (before.has(anchorOf(b)) ? -1 : n)).filter((n) => n >= 0);
+        if (added.length === 1) at = added[0];
       }
+      claimed.add(anchorOf(blocks[at]));
       const editor = editorFor(blocks[at]);
       const box = editor && editor.box;
       const block = within(blocks[at], box);
-      await fillBlock(block, opts.items[i], { ...opts, siteMap }, res, () => within(scanKind(opts.kind, siteMap)[at], box));
+      const profileWins = isMisread(opts.kind, blocks[at], opts.items);
+      if (profileWins) note(i, 'replaced an entry the site misread from the resume');
+      await fillBlock(block, opts.items[i], { ...opts, siteMap, profileWins }, res, () => within(scanKind(opts.kind, siteMap)[at], box));
       if (editor) {
         await sleep(150);
         // A redraw while filling may have replaced the button.
@@ -1487,6 +1884,31 @@
       await sleep(120);
     }
 
+    // Jobs the page has but the profile doesn't (the site read them from the
+    // resume) still get a city and country from the places lived during them.
+    if (opts.kind === 'emp') {
+      const homes = opts.residences || (opts.profile && opts.profile.residences) || [];
+      for (const b of homes.length ? scanKind('emp', siteMap) : []) {
+        const anchor = anchorOf(b);
+        if (claimed.has(anchor) || isBlankEntry('emp', b)) continue;
+        const yearOf = (el) => {
+          const m = el && /\b(19|20)\d{2}\b/.exec(el.value || el.textContent || '');
+          return m ? m[0] : null;
+        };
+        const sy = yearOf(b.fields.startYear || b.fields.startFull);
+        const ey = yearOf(b.fields.endYear || b.fields.endFull);
+        if (!sy && !ey) continue;
+        const place = withResidence({ start: sy && `${sy}-01`, end: ey && `${ey}-12`, current: !ey }, homes);
+        const item = {};
+        for (const k of ['city', 'state', 'country']) if (place[k]) item[k] = place[k];
+        if (!Object.keys(item).length) continue;
+        claimed.add(anchor);
+        await fillBlock(b, item, { ...opts, overwrite: false, siteMap }, res,
+          () => scanKind('emp', siteMap).find((x) => anchorOf(x) === anchor));
+        (res.log = res.log || []).push(`${(b.fields.company && b.fields.company.value) || 'a job'}: place from where you lived`);
+      }
+    }
+
     if (!opts.quiet) toast(summaryLines([res]).join('\n'));
     return res;
   }
@@ -1500,6 +1922,8 @@
         if (r.filled) lines.push(`Filled ${r.filled} contact fields.`);
       } else if (r.kind === 'custom') {
         if (r.filled) lines.push(`Answered ${r.filled} question${r.filled === 1 ? '' : 's'} from your own answers.`);
+      } else if (r.kind === 'sections') {
+        if (r.filled) lines.push(`Filled ${r.filled} language and relocation fields.`);
       } else if (r.kind === 'selfid') {
         if (r.filled) lines.push(`Answered ${r.filled} question${r.filled === 1 ? '' : 's'}.`);
       } else if (r.kind === 'resume') {
@@ -1574,7 +1998,11 @@
       Gay: ['Gay', /\bgay\b/], Lesbian: ['Lesbian', /\blesbian\b/], Bisexual: ['Bisexual', /\bbisexual\b/],
       Pansexual: ['Pansexual', /\bpansexual\b/], Asexual: ['Asexual', /\basexual\b/], Queer: ['Queer', /\bqueer\b/],
     },
-    hispanic: YES_NO,
+    hispanic: { Yes: ['Yes', 'Hispanic', 'Hispanic or Latino', /^yes\b/, /^hispanic/], No: ['No', /^no\b/, /^not hispanic/] },
+    nonCompete: YES_NO,
+    outsideInterests: YES_NO,
+    govOfficial: YES_NO,
+    officialReferral: YES_NO,
     transgender: YES_NO,
     reside: YES_NO,
     workAuth: YES_NO,
@@ -1589,6 +2017,7 @@
     knowEmployee: YES_NO,
     certify: AGREE,
     consent: AGREE,
+    language: { English: ['English', 'English (United States)', /^english\b/] },
     // Patterns are tried in this order, so LinkedIn wins if it's offered at all.
     heardAbout: { 'LinkedIn, then Indeed, then Other': ['LinkedIn', /linked ?in/, /\bindeed\b/, /^other\b/] },
     pronouns: {
@@ -1612,10 +2041,19 @@
     priorEmployment: 'Worked for this company',
     knowEmployee: 'Related to an employee', certify: 'Application is true and correct', consent: 'Privacy notice acknowledged',
     heardAbout: 'How you heard about the job',
+    language: 'Preferred language',
+    nonCompete: 'Non-compete agreement', outsideInterests: 'Past work or outside business interests',
+    govOfficial: 'Government official connection', officialReferral: 'Referred by an official or partner',
   };
   // Order matters: "transgender" contains "gender".
   const SELF_QUESTION = [
     ['heardAbout', /how did you (first )?(hear|find|learn)|where did you (hear|find|see)|how .*(hear|found|find out) (about|of)|referral source/],
+    // The language to be contacted in, not a favorite programming language.
+    ['language', /^(?!.*\b(programming|coding|scripting|software)\b).*(\bpreferred\b.*\blanguage\b|\blanguage preference\b|\b(communication|correspondence) language\b|\blanguage (of|for) (communication|correspondence)\b)/],
+    ['officialReferral', /\breferred\b.*\b(official|regulator)\b/],
+    ['govOfficial', /\bgovernment official\b/],
+    ['outsideInterests', /\boutside business interests?\b/],
+    ['nonCompete', /\bnon ?compete\b/],
     ['workNoSponsor', /without.*sponsor/],
     ['sponsorship', /sponsor/],
     ['workAuth', /(authori[sz]ed|legally|eligible|entitled|right)\b.*\bwork|work authori[sz]ation/],
@@ -1686,7 +2124,10 @@
           if (n && n !== el) texts.push(textOf(n));
         }
       }
-      if (el.getAttribute('aria-label')) texts.push(el.getAttribute('aria-label'));
+      // "Select" as an aria-label is the box's hint, not its question (Rippling),
+      // so it must not stop the search for the question above it.
+      const aria = el.getAttribute('aria-label');
+      if (aria && !PLACEHOLDER.test(aria.trim())) texts.push(aria);
       if (!texts.some(Boolean)) texts.push(hostLabel(el));
     }
     const own = texts.some(Boolean);
@@ -1722,7 +2163,13 @@
   function selfKeyOf(el) {
     for (const t of questionTexts(el)) {
       const s = norm(t);
-      if (!s || s.length > 400) continue;
+      // SuccessFactors puts whole definitions inside a question's label.
+      if (!s || (s.length > 400 && !onSuccessFactors())) continue;
+      // Its disability list is labelled only "Please select one of the options below".
+      if (onSuccessFactors() && /^please select one of the options below\W*$/.test(s) && /disabilit/i.test(document.body.textContent)) {
+        questionText.set(el, s);
+        return 'disability';
+      }
       for (const [key, re] of SELF_QUESTION) {
         if (re.test(s)) {
           questionText.set(el, s);
@@ -1758,10 +2205,64 @@
     return null;
   }
 
+  // The software a "which of these do you use" list can be answered with:
+  // "Skills and years" plus the skills list, ignoring the maker's name.
+  function knownSoftware(profile) {
+    const names = [...(profile.tools || []).map((t) => t.name), ...String(profile.skills || '').split(/[,;\n]/)];
+    return new Set(names.map((n) => norm(n).replace(/^(autodesk|adobe|maxon|pixologic|sidefx|foundry) /, '')).filter(Boolean));
+  }
+
+  // Google Forms draws its checkboxes and radios as plain divs, not inputs.
+  // They're answered from "Your own answers", and a software list also from
+  // the tools and skills in the profile. Anything else is left for the person.
+  async function fillChoiceDivs(opts, profile, res) {
+    const groups = new Map();
+    for (const el of deepAll('[role=checkbox][data-answer-value],[role=radio][data-answer-value]')) {
+      const group = el.closest('[role=radiogroup],[role=list]');
+      if (!group || !isVisible(el)) continue;
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(el);
+    }
+    for (const [group, boxes] of groups) {
+      const id = (group.getAttribute('aria-labelledby') || '').split(/\s+/)[0];
+      const title = id && byId(group, id);
+      const question = title ? textOf(title) : '';
+      const values = boxes.map((b) => b.getAttribute('data-answer-value'));
+      const several = boxes[0].getAttribute('role') === 'checkbox';
+      const answer = customAnswerFor(question, profile);
+      let picks = [];
+      if (answer) {
+        const wanted = answer.yes ? ['Yes'] : several ? answer.text.split(',') : [answer.text];
+        picks = wanted.map((w) => matchOption(values, [w.trim()], true)).filter((i) => i >= 0);
+      } else if (several && /\b(softwares?|tools?|programs?)\b/.test(norm(question))) {
+        const known = knownSoftware(profile);
+        picks = values.map((v, i) => (known.has(norm(v)) ? i : -1)).filter((i) => i >= 0);
+      }
+      if (!picks.length) continue;
+      res.found = true;
+      if (!opts.overwrite && boxes.some((b) => b.getAttribute('aria-checked') === 'true')) {
+        res.skipped++;
+        continue;
+      }
+      let all = true;
+      for (const i of picks) {
+        if (boxes[i].getAttribute('aria-checked') !== 'true') {
+          realClick(boxes[i]);
+          await sleep(30);
+        }
+        const ok = boxes[i].getAttribute('aria-checked') === 'true';
+        all = all && ok;
+        mark(boxes[i], ok);
+      }
+      if (all) res.filled++;
+      else res.flagged.push('A multiple-choice question');
+    }
+  }
+
   async function fillCustom(opts) {
     const profile = opts.profile || {};
     const res = { kind: 'custom', found: false, filled: 0, skipped: 0, flagged: [] };
-    if (!(profile.customAnswers || []).length && !(profile.tools || []).length) return res;
+    if (!(profile.customAnswers || []).length && !(profile.tools || []).length && !profile.skills) return res;
     const siteMap = (opts.siteMaps || {})[location.hostname] || {};
     const inBlock = new Set();
     for (const b of scan(siteMap)) Object.values(b.fields).forEach((el) => inBlock.add(el));
@@ -1813,6 +2314,7 @@
       else res.flagged.push('One of your own answers');
       mark(clickable(boxes[i]), boxes[i].checked);
     }
+    await fillChoiceDivs(opts, profile, res);
     return res;
   }
 
@@ -1842,6 +2344,8 @@
     wanted.consent = [saved.consent || 'Yes'];
     const heard = saved.heardAbout === undefined ? 'LinkedIn, then Indeed, then Other' : saved.heardAbout;
     if (heard) wanted.heardAbout = [heard];
+    const language = saved.language === undefined ? 'English' : saved.language;
+    if (language) wanted.language = [language];
     if (!Object.keys(wanted).length) return res;
 
     if (wanted.workAuth && wanted.sponsorship) {
@@ -1850,6 +2354,32 @@
     }
 
     const clickable = (box) => (isVisible(box) ? box : (box.closest('label') || box));
+    // SuccessFactors draws its own radio buttons and starts them on "No
+    // Selection", which counts as unanswered.
+    for (const group of onSuccessFactors() ? deepAll('.radioGroup[role=radiogroup]') : []) {
+      if (!isVisible(group)) continue;
+      const key = selfKeyOf(group);
+      if (!key || !wanted[key]) continue;
+      const items = [...group.querySelectorAll('.sfRadioInputField')];
+      const labels = items.map((item) => textOf(item.querySelector('label') || item));
+      const chosen = () => items.findIndex((item) => item.querySelector('[role=radio][aria-checked=true]'));
+      res.found = true;
+      const was = chosen();
+      if (!opts.overwrite && was >= 0 && norm(labels[was]) !== 'no selection') {
+        res.skipped++;
+        continue;
+      }
+      const i = matchOption(labels, selfCandidates(key, wanted[key][0]), true);
+      if (i >= 0 && i !== was) {
+        realClick(items[i].querySelector('[role=radio]'));
+        await sleep(150);
+      }
+      const ok = i >= 0 && chosen() === i;
+      if (ok) res.filled++;
+      else res.flagged.push(selfLabel(key));
+      mark(group, ok);
+    }
+
     const done = new Set();
     for (let pass = 0; pass < MAX_PASSES; pass++) {
       // Radios are grouped per question, since a page can ask about sponsorship
@@ -2317,16 +2847,146 @@
     });
   }
 
+  // The same degree can sit in the profile twice: once typed in by hand, and
+  // once from a resume line that names two degrees at once ("Master of Social
+  // Work and Bachelor of Arts"). Filling both puts a school on the form twice.
+  const DEGREE_WORD = /(bachelors?|masters?|associates?|doctorate|doctor|phd|diploma|certificate|mba|ba|bs|ma|ms)\b/;
+  const degreeStem = (d) => {
+    const m = DEGREE_WORD.exec(norm(d));
+    return m ? m[1].replace(/s$/, "") : (norm(d).split(' ')[0] || '');
+  };
+  const namesTwoDegrees = (d) => {
+    const t = norm(d);
+    const hits = t.match(new RegExp(DEGREE_WORD.source, 'g')) || [];
+    return hits.length > 1 && /\b(and|&)\b/.test(t);
+  };
+  function dedupeEducation(items) {
+    const keep = [];
+    const dropped = [];
+    // The entry with more detail wins; a line naming two degrees loses to a plain one.
+    const score = (e) => ['field', 'gpa', 'start', 'end', 'location'].filter((k) => e[k]).length - (namesTwoDegrees(e.degree) ? 10 : 0);
+    for (const item of items) {
+      const school = norm(item.school);
+      const twin = keep.findIndex((k) => school && norm(k.school) === school && degreeStem(k.degree) === degreeStem(item.degree));
+      if (twin < 0) {
+        keep.push(item);
+      } else if (score(item) > score(keep[twin])) {
+        dropped.push(keep[twin]);
+        keep[twin] = item;
+      } else {
+        dropped.push(item);
+      }
+    }
+    return { items: keep, dropped };
+  }
+
+  // Jobs whose city or country the profile doesn't have. The resume rarely
+  // gives a workplace's location, so say so instead of leaving blanks unexplained.
+  function placeGaps(employers) {
+    const names = (key) => (employers || []).filter((e) => !e[key] && !(key === 'city' && e.location)).map((e) => e.company || e.title).filter(Boolean);
+    const lines = [];
+    const noCity = names('city');
+    const noCountry = names('country');
+    if (noCity.length) lines.push(`No city saved for: ${noCity.join(', ')}. Add it under Edit profile if the form asks.`);
+    if (noCountry.length) lines.push(`No country saved for: ${noCountry.join(', ')}. Add it under Edit profile if the form asks.`);
+    return lines;
+  }
+
   // opts: { profile, resumeFile, overwrite, siteMaps }
+  // SuccessFactors sections that aren't job or school history. Closed ones are
+  // opened, and a language or relocation entry is added when the profile has one.
+  const sfSection = (title) => deepAll('.rcmFormSection').find((s) => {
+    const h = s.querySelector('h2');
+    return h && title.test(h.textContent.replace(/\s+/g, ' ').trim());
+  });
+  async function sfOpen(section) {
+    const toggle = section && section.querySelector('h2 button[aria-expanded]');
+    if (toggle && toggle.getAttribute('aria-expanded') === 'false') {
+      realClick(toggle);
+      await quiet(300, 3000);
+    }
+  }
+  const sfBox = (root, label) => [...root.querySelectorAll('input[role=combobox]')]
+    .filter((el) => label.test(el.getAttribute('aria-label') || ''));
+  async function sfAddRow(section, label) {
+    const before = sfBox(section, label).length;
+    const add = section.querySelector('.addRowButton');
+    if (!add) return null;
+    realClick(add);
+    return waitFor(() => sfBox(section, label).length > before && sfBox(section, label)[before], 8000);
+  }
+  async function sfExtras(opts, profile) {
+    const res = { kind: 'sections', found: false, filled: 0, skipped: 0, flagged: [] };
+    if (!onSuccessFactors()) return res;
+    await sfOpen(sfSection(/^job.specific information$/i));
+    const put = async (el, text, name) => {
+      if (!el || !text) return;
+      res.found = true;
+      if (!isEmpty(el)) {
+        res.skipped++;
+        return;
+      }
+      let ok = false;
+      try {
+        ok = await fillField(el, { text, strict: true, alts: [text.replace(/^1 - 3/, '1 -3')] });
+      } catch (e) {
+        ok = false;
+      }
+      if (ok) res.filled++;
+      else res.flagged.push(name);
+      mark(el, ok);
+      await settle();
+    };
+
+    const languages = (profile.languages || []).filter((l) => l.language);
+    const talk = languages.length && sfSection(/^language skills$/i);
+    if (talk) {
+      await sfOpen(talk);
+      const label = /^language$/i;
+      for (const item of languages) {
+        const shown = sfBox(talk, label);
+        let at = shown.findIndex((el) => norm(el.value) === norm(item.language));
+        if (at < 0) at = shown.findIndex((el) => isEmpty(el));
+        if (at < 0) {
+          if (!await sfAddRow(talk, label)) break;
+          at = shown.length;
+        }
+        await put(sfBox(talk, label)[at], item.language, 'Language');
+        await put(sfBox(talk, /^speaking proficiency/i)[at], item.speaking, 'Speaking proficiency');
+        await put(sfBox(talk, /^writing proficiency/i)[at], item.writing, 'Writing proficiency');
+      }
+    }
+
+    const self = profile.selfId || {};
+    const willing = /^willing to relocate/i;
+    const move = (self.relocate || self.travelAbroad) && sfSection(/^travel\b.*relocation$/i);
+    if (move) {
+      await sfOpen(move);
+      if (sfBox(move, willing).length || await sfAddRow(move, willing)) {
+        await put(sfBox(move, willing)[0], self.relocate, 'Willing to relocate');
+        if (self.relocate === 'Yes') {
+          await put(sfBox(move, /^region/i)[0], self.relocateRegion, 'Relocation region');
+          await put(sfBox(move, /^duration/i)[0], self.relocateDuration, 'Relocation duration');
+        }
+        await put(sfBox(move, /^current location/i)[0], (profile.contact || {}).country, 'Current location');
+        await put(sfBox(move, /travel outside/i)[0], self.travelAbroad, 'Travel outside your country');
+      }
+    }
+    return res;
+  }
+
   async function fillPass(opts, profile) {
     const results = [];
+    // First, so the questions in an opened section are there for what follows.
+    const extras = await sfExtras(opts, profile);
+    if (extras.found) results.push(extras);
     const contact = await fillContact({ ...opts, contact: profile.contact, skills: profile.skills });
     if (contact.found) results.push(contact);
     const selfId = await fillSelfId(opts);
     if (selfId.found) results.push(selfId);
     const custom = await fillCustom(opts);
     if (custom.found) results.push(custom);
-    const lists = { emp: profile.employers, edu: profile.education, ref: profile.references };
+    const lists = { emp: profile.employers, edu: dedupeEducation(profile.education || []).items, ref: profile.references };
     for (const kind of ['emp', 'edu', 'ref']) {
       const items = lists[kind] || [];
       if (!items.length) continue;
@@ -2384,8 +3044,20 @@
       if (again.blocks > first.blocks) first.blocks = again.blocks;
     }
 
-    if (results.length) toast(summaryLines(results).join('\n'));
-    return { found: results.length > 0, results, summary: summaryLines(results) };
+    // Only worth saying when the page had that section to fill.
+    const extra = [];
+    if (results.some((r) => r.kind === 'edu' && r.found)) {
+      const dupes = dedupeEducation(profile.education || []).dropped;
+      if (dupes.length) extra.push(`Left out a repeat of the same degree: ${dupes.map((d) => d.degree || d.school).join('; ')}.`);
+    }
+    if (results.some((r) => r.kind === 'emp' && r.found)) extra.push(...placeGaps((profile.employers || []).map((job) => withResidence(job, profile.residences))));
+    const summary = summaryLines(results);
+    // Keep the build line (and the "check the orange ones" line) last.
+    const tail = summary.filter((l) => /^\(History Filler build|^Check the orange/.test(l));
+    const body = summary.filter((l) => !tail.includes(l));
+    summary.splice(0, summary.length, ...body, ...extra, ...tail);
+    if (results.length) toast(summary.join('\n'));
+    return { found: results.length > 0, results, summary };
   }
 
   // Click-to-map: the user clicks a field the matcher missed and says what it

@@ -48,5 +48,24 @@ function describePageLayout() {
     });
   }
   const sections = [...document.querySelectorAll('h1,h2,h3,legend')].map((h) => clip(h.textContent, 60)).filter(Boolean).slice(0, 25);
-  return { frame: location.hostname + location.pathname, sections, boxes: rows };
+  // "Add" links aren't boxes, and an empty section has nothing else, so say what
+  // each one is made of and what comes before it. Page text only.
+  const tag = (n) => `${n.tagName.toLowerCase()}${n.id ? `#${n.id}` : ''}${n.className && typeof n.className === 'string' ? `.${n.className.trim().split(/\s+/).slice(0, 3).join('.')}` : ''}${n.getAttribute('role') ? `[role=${n.getAttribute('role')}]` : ''}`;
+  const addText = /^\W*add\b.{0,30}$/i;
+  const textNow = (n) => clip(n.getAttribute('aria-label') || n.textContent, 60);
+  const adds = [...document.querySelectorAll('a,button,span,div,li,[role=button]')]
+    .filter((n) => addText.test(textNow(n)) && n.getClientRects().length && ![...n.children].some((c) => addText.test(textNow(c))))
+    .slice(0, 8)
+    .map((el) => {
+      const levels = [];
+      for (let n = el, i = 0; n && n !== document.body && i < 10; n = n.parentElement, i++) {
+        const before = [];
+        for (let s = n.previousElementSibling, k = 0; s && k < 3; s = s.previousElementSibling, k++) {
+          before.push({ is: tag(s), text: s.querySelector('input,select,textarea') ? '' : clip(s.textContent, 80) });
+        }
+        levels.push({ is: tag(n), before });
+      }
+      return { text: textNow(el), html: strip(el), clickable: strip(el.closest('a,button,[role=button],[onclick]') || el), levels };
+    });
+  return { frame: location.hostname + location.pathname, sections, adds, boxes: rows };
 }

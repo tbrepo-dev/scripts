@@ -9,7 +9,7 @@ let myCompanies = [];
 let mySheets = [];
 let jobsOpened = {};
 
-let feedSettings = { remotive: true, remoteok: true, adzuna: false, adzunaId: '', adzunaKey: '', adzunaCountry: 'us' };
+let feedSettings = { aquent: true, remotive: true, remoteok: true, adzuna: false, adzunaId: '', adzunaKey: '', adzunaCountry: 'us' };
 
 // Feed answers are kept between visits, since some feeds ask not to be read often.
 const apiStore = {
@@ -31,6 +31,7 @@ function activeFeeds() {
   const s = feedSettings;
   const hasKeys = s.adzuna && s.adzunaId.trim() && s.adzunaKey.trim();
   return {
+    aquent: s.aquent,
     remotive: s.remotive,
     remoteok: s.remoteok,
     adzuna: hasKeys ? { id: s.adzunaId.trim(), key: s.adzunaKey.trim(), country: s.adzunaCountry } : false,
@@ -293,6 +294,9 @@ const SEARCH_SITES = {
   indeed: (q, l) => `https://www.indeed.com/jobs?q=${q}&l=${l}`,
   artstation: () => 'https://www.artstation.com/jobs',
   indies: () => 'https://www.workwithindies.com/',
+  // Recruiters, found through a Google search of their job pages.
+  insightglobal: (q, l) => `https://www.google.com/search?q=site:insightglobal.com/jobs+${q}${l ? `+${l}` : ''}`,
+  teksystems: (q, l) => `https://www.google.com/search?q=site:careers.teksystems.com+${q}${l ? `+${l}` : ''}`,
 };
 
 function openSearchSite(site) {
@@ -377,6 +381,7 @@ for (const button of document.querySelectorAll('[data-site]')) {
 
 function saveFeedSettings() {
   feedSettings = {
+    aquent: $('feedAquent').checked,
     remotive: $('feedRemotive').checked,
     remoteok: $('feedRemoteok').checked,
     adzuna: $('feedAdzuna').checked,
@@ -387,7 +392,7 @@ function saveFeedSettings() {
   chrome.storage.local.set({ feedSettings });
 }
 
-for (const id of ['feedRemotive', 'feedRemoteok', 'feedAdzuna', 'adzunaId', 'adzunaKey', 'adzunaCountry']) {
+for (const id of ['feedAquent', 'feedRemotive', 'feedRemoteok', 'feedAdzuna', 'adzunaId', 'adzunaKey', 'adzunaCountry']) {
   $(id).addEventListener('change', saveFeedSettings);
   $(id).addEventListener('input', saveFeedSettings);
 }
@@ -395,6 +400,7 @@ $('adzunaSignup').addEventListener('click', () => chrome.tabs.create({ url: 'htt
 
 chrome.storage.local.get(['jobSearch', 'myCompanies', 'mySheets', 'jobsOpened', 'feedSettings']).then((stored) => {
   feedSettings = { ...feedSettings, ...(stored.feedSettings || {}) };
+  $('feedAquent').checked = feedSettings.aquent;
   $('feedRemotive').checked = feedSettings.remotive;
   $('feedRemoteok').checked = feedSettings.remoteok;
   $('feedAdzuna').checked = feedSettings.adzuna;

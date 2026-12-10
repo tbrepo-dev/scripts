@@ -1,6 +1,6 @@
 // Adds one site to Find jobs. The popup and the Find jobs page both use it.
-// A site is added only if it can be read: a Greenhouse, Lever or Ashby careers
-// page that has a job list, or a Google Sheet of jobs. Anything else is turned
+// A site is added only if it can be read: a Greenhouse, Lever, Ashby,
+// SmartRecruiters or Recruitee careers page that has a job list, or a Google Sheet of jobs. Anything else is turned
 // down with the reason.
 
 // Resolves to { ok, text }. Saved sites live in chrome.storage as myCompanies
@@ -50,7 +50,7 @@ async function addSite(input) {
   return {
     ok: false,
     text: opens
-      ? 'That site opens, but its jobs can\'t be read automatically. Only Greenhouse, Lever, Ashby and Google Sheets can be searched.'
+      ? 'That site opens, but its jobs can\'t be read automatically. Only Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee and Google Sheets can be searched.'
       : 'That site doesn\'t allow its listings to be read, so it can\'t be searched.',
   };
 }

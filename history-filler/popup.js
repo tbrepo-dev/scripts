@@ -40,7 +40,7 @@ async function init() {
   const { profile = {}, overwrite = false, orderSites = {} } = await chrome.storage.local.get(['profile', 'overwrite', 'orderSites']);
   host = await activeHost();
   const chosen = orderSites[host];
-  $('oldestFirst').checked = chosen === undefined ? /(^|\.)smartrecruiters\.com$/.test(host) : chosen;
+  $('oldestFirst').checked = chosen === undefined ? /(^|\.)(smartrecruiters|mercor)\.com$/.test(host) : chosen;
   $('oldestFirst').disabled = !host;
   const count = (list, word) => {
     const n = (profile[list] || []).length;

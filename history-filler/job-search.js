@@ -1,4 +1,5 @@
-// Finds jobs through the public job lists Greenhouse, Lever and Ashby publish.
+// Finds jobs through the public job lists Greenhouse, Lever, Ashby,
+// SmartRecruiters and Recruitee publish.
 // Those lists are per company, so searching means asking each known company.
 (() => {
   const ART = 'art';
@@ -45,6 +46,85 @@
     ['ashby', 'headway', 'Headway', HEALTH],
     ['ashby', 'sondermind', 'SonderMind', HEALTH],
     ['lever', 'lyrahealth', 'Lyra Health', HEALTH],
+    ['recruitee', 'framestore', 'Framestore', ART],
+    ['smartrecruiters', 'rodeofx', 'Rodeo FX', ART],
+    ['smartrecruiters', 'outpostvfx', 'Outpost VFX', ART],
+    ['smartrecruiters', 'fusefx', 'FuseFX', ART],
+    ['greenhouse', 'sonypicturesanimation', 'Sony Pictures Animation', ART],
+    ['lever', 'skydance', 'Skydance', ART],
+    ['greenhouse', 'atomiccartoons', 'Atomic Cartoons', ART],
+    ['smartrecruiters', 'wildbrain', 'WildBrain', ART],
+    ['lever', 'magnopus', 'Magnopus', ART],
+    ['smartrecruiters', 'keywordsstudios', 'Keywords Studios', ART],
+    ['greenhouse', 'insomniac', 'Insomniac Games', ART],
+    ['greenhouse', 'housemarque', 'Housemarque', ART],
+    ['greenhouse', 'firesprite', 'Firesprite', ART],
+    ['greenhouse', 'haven', 'Haven Studios', ART],
+    ['greenhouse', 'bandainamco', 'Bandai Namco', ART],
+    ['smartrecruiters', 'cdprojektred', 'CD Projekt Red', ART],
+    ['lever', 'larian', 'Larian Studios', ART],
+    ['recruitee', '11bitstudios', '11 bit studios', ART],
+    ['smartrecruiters', 'peoplecanfly', 'People Can Fly', ART],
+    ['greenhouse', 'digitalextremes', 'Digital Extremes', ART],
+    ['smartrecruiters', 'gameloft', 'Gameloft', ART],
+    ['smartrecruiters', 'intrepidstudios', 'Intrepid Studios', ART],
+    ['ashby', 'gardens', 'Gardens', ART],
+    ['lever', 'theorycraftgames', 'Theorycraft Games', ART],
+    ['ashby', 'believer', 'Believer', ART],
+    ['recruitee', 'chaos', 'Chaos', ART],
+    ['greenhouse', 'neteasegames', 'NetEase Games', ART],
+    ['ashby', 'hoyoverse', 'HoYoverse', ART],
+    ['smartrecruiters', 'hoyoverse', 'HoYoverse', ART],
+    ['ashby', 'moonactive', 'Moon Active', ART],
+    ['greenhouse', 'mobilityware', 'MobilityWare', ART],
+    ['greenhouse', 'wooga', 'Wooga', ART],
+    ['ashby', 'voodoo', 'Voodoo', ART],
+    ['lever', 'vrchat', 'VRChat', ART],
+    ['greenhouse', 'turtlerockstudios', 'Turtle Rock Studios', ART],
+    ['greenhouse', 'visualconcepts', 'Visual Concepts', ART],
+    ['greenhouse', 'catdaddy', 'Cat Daddy', ART],
+    ['greenhouse', 'sphereentertainment', 'Sphere Entertainment', ART],
+    ['ashby', 'lumaai', 'Luma AI', TECH],
+    ['ashby', 'meshy', 'Meshy', TECH],
+    ['greenhouse', 'talkspace', 'Talkspace', HEALTH],
+    ['greenhouse', 'betterhelp', 'BetterHelp', HEALTH],
+    ['ashby', 'rula', 'Rula', HEALTH],
+    ['ashby', 'grow-therapy', 'Grow Therapy', HEALTH],
+    ['greenhouse', 'modernhealth', 'Modern Health', HEALTH],
+    ['greenhouse', 'octave', 'Octave', HEALTH],
+    ['lever', 'lifestance', 'LifeStance Health', HEALTH],
+    ['ashby', 'array-behavioral-care', 'Array Behavioral Care', HEALTH],
+    ['smartrecruiters', 'iristelehealth', 'Iris Telehealth', HEALTH],
+    ['ashby', 'boulder-care', 'Boulder Care', HEALTH],
+    ['greenhouse', 'ophelia', 'Ophelia', HEALTH],
+    ['greenhouse', 'bicyclehealth', 'Bicycle Health', HEALTH],
+    ['greenhouse', 'workithealth', 'Workit Health', HEALTH],
+    ['smartrecruiters', 'nocd', 'NOCD', HEALTH],
+    ['ashby', 'equip', 'Equip Health', HEALTH],
+    ['ashby', 'bravehealth', 'Brave Health', HEALTH],
+    ['greenhouse', 'daybreakhealth', 'Daybreak Health', HEALTH],
+    ['greenhouse', 'hazel', 'Hazel Health', HEALTH],
+    ['greenhouse', 'mantrahealth', 'Mantra Health', HEALTH],
+    ['ashby', 'talkiatry', 'Talkiatry', HEALTH],
+    ['greenhouse', 'valerahealth', 'Valera Health', HEALTH],
+    ['lever', 'marigoldhealth', 'Marigold Health', HEALTH],
+    ['greenhouse', 'waymark', 'Waymark', HEALTH],
+    ['greenhouse', 'pairteam', 'Pair Team', HEALTH],
+    ['greenhouse', 'uniteus', 'Unite Us', HEALTH],
+    ['lever', 'aledade', 'Aledade', HEALTH],
+    ['lever', 'includedhealth', 'Included Health', HEALTH],
+    ['greenhouse', 'omadahealth', 'Omada Health', HEALTH],
+    ['smartrecruiters', 'teladochealth', 'Teladoc Health', HEALTH],
+    ['greenhouse', 'amwell', 'Amwell', HEALTH],
+    ['ashby', 'thyme-care', 'Thyme Care', HEALTH],
+    ['greenhouse', 'mavenclinic', 'Maven Clinic', HEALTH],
+    ['greenhouse', 'papa', 'Papa', HEALTH],
+    ['greenhouse', 'wellthy', 'Wellthy', HEALTH],
+    ['smartrecruiters', 'devotedhealth', 'Devoted Health', HEALTH],
+    ['greenhouse', 'oscar', 'Oscar Health', HEALTH],
+    ['greenhouse', 'cloverhealth', 'Clover Health', HEALTH],
+    ['greenhouse', 'swordhealth', 'Sword Health', HEALTH],
+    ['ashby', 'hinge-health', 'Hinge Health', HEALTH],
   ].map(([platform, slug, name, group]) => ({ platform, slug, name, group }));
 
   // Spreadsheets of open jobs, read as plain data at search time. None ship
@@ -253,6 +333,42 @@
         remote: !!j.isRemote,
       }));
     },
+    async smartrecruiters(c) {
+      const jobs = [];
+      // A hundred at a time; the biggest lists are cut off at five hundred.
+      for (let offset = 0; offset < 500; offset += 100) {
+        const data = await getJson(`https://api.smartrecruiters.com/v1/companies/${c.slug}/postings?limit=100&offset=${offset}`);
+        // An unknown name answers with an empty list rather than an error.
+        if (!offset && !data.totalFound) throw new Error('no jobs listed');
+        for (const j of data.content) {
+          const place = j.location || {};
+          const url = `https://jobs.smartrecruiters.com/${encodeURIComponent((j.company && j.company.identifier) || c.slug)}/${encodeURIComponent(j.id)}`;
+          jobs.push({
+            id: `smartrecruiters:${c.slug}:${j.id}`,
+            title: j.name,
+            location: place.fullLocation || [place.city, place.region, place.country].filter(Boolean).join(', '),
+            url,
+            applyUrl: url,
+            posted: j.releasedDate,
+            remote: !!place.remote,
+          });
+        }
+        if (offset + 100 >= data.totalFound) break;
+      }
+      return jobs;
+    },
+    async recruitee(c) {
+      const data = await getJson(`https://${c.slug}.recruitee.com/api/offers/`);
+      return data.offers.map((j) => ({
+        id: `recruitee:${c.slug}:${j.id}`,
+        title: j.title,
+        location: j.location || [j.city, j.country].filter(Boolean).join(', '),
+        url: j.careers_url,
+        applyUrl: j.careers_apply_url || j.careers_url,
+        posted: j.published_at,
+        remote: !!j.remote,
+      })).filter((j) => /^https:\/\//i.test(j.url));
+    },
   };
 
   // Words that describe the level of a job rather than the job.
@@ -327,6 +443,8 @@
       ['greenhouse', /(?:job-boards|boards)(?:\.eu)?\.greenhouse\.io\/(?:embed\/job_board\?for=)?([\w-]+)/i],
       ['lever', /jobs(?:\.eu)?\.lever\.co\/([\w-]+)/i],
       ['ashby', /jobs\.ashbyhq\.com\/([\w.-]+)/i],
+      ['smartrecruiters', /(?:jobs|careers)\.smartrecruiters\.com\/([\w-]+)/i],
+      ['recruitee', /\/\/(?!www\.|api\.)([\w-]+)\.recruitee\.com/i],
     ];
     // Companies whose own careers page is really a Greenhouse list underneath.
     if (/^https?:\/\/(www\.)?epicgames\.com\/(site\/)?careers/i.test(url)) return { platform: 'greenhouse', slug: 'epicgames' };
@@ -368,7 +486,44 @@
     return [...(narrow.length ? narrow : sig)].sort((a, b) => b.length - a.length)[0] || '';
   }
 
+  // One of Aquent's job entries, from the XML list it publishes.
+  function aquentJobs(xml) {
+    const doc = new DOMParser().parseFromString(xml, 'text/xml');
+    if (doc.querySelector('parsererror')) throw new Error('sent a list that could not be read');
+    const text = (node, name) => {
+      const hit = node && [...node.children].find((c) => c.tagName === name);
+      return hit ? hit.textContent.trim() : '';
+    };
+    return [...doc.querySelectorAll('item')].map((item) => {
+      const place = [...item.children].find((c) => c.tagName === 'location');
+      const remoteType = text(item, 'remotetype');
+      // "Not remote" and an empty box are both on site.
+      const remote = /remote|hybrid/i.test(remoteType) && !/\b(no|not|non)\b|on.?site/i.test(remoteType);
+      const where = [text(place, 'city'), text(place, 'state'), text(place, 'country')].filter(Boolean).join(', ');
+      return feedJob(FEEDS.aquent, {
+        id: `aquent:${text(item, 'job_id')}`,
+        title: text(item, 'title'),
+        company: text(item, 'company') || 'Aquent client',
+        location: [where, remote && remoteType].filter(Boolean).join(' · '),
+        url: text(item, 'url').replace(/^http:\/\//i, 'https://'),
+        posted: text(item, 'pubDate'),
+        remote,
+      });
+    }).filter((j) => j.title && /^https:\/\/([\w-]+\.)*aquent\.com\//i.test(j.url));
+  }
+
   const FEEDS = {
+    aquent: {
+      name: 'Aquent', credit: 'via Aquent', home: 'https://aquent.com',
+      async load({ store }) {
+        // One list holds every job. Aquent renews it every 15 minutes.
+        return cached(store, 'aquent:all', HOUR, async () => {
+          const response = await fetch('https://aquent.com/feeds/jobs.xml', { credentials: 'omit' });
+          if (!response.ok) throw new Error(`${response.status}`);
+          return aquentJobs(await response.text());
+        });
+      },
+    },
     remotive: {
       name: 'Remotive', credit: 'via Remotive', home: 'https://remotive.com',
       async load({ title, store }) {
@@ -470,7 +625,7 @@
 
   // options: { title, location, companies, sheets, feeds, store, skip: Set of job ids }
   // sheets: the spreadsheets the person added, each { name, csv }.
-  // feeds: { remotive: true, remoteok: true, adzuna: { id, key, country } }
+  // feeds: { aquent: true, remotive: true, remoteok: true, adzuna: { id, key, country } }
   async function search(options) {
     const { title, location, skip = new Set(), feeds = {}, store } = options;
     const found = [];
