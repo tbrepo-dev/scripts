@@ -1,5 +1,5 @@
 ; Fractal Forge installer. Build: ISCC.exe installer\fractal_forge.iss  (after cargo build --release)
-#define AppVer "0.2.0"
+#define AppVer "0.2.1"
 [Setup]
 AppId={{6B1F4A52-3C7E-4D0B-9A41-F7A1E5C2D8B3}
 AppName=Fractal Forge

@@ -373,6 +373,17 @@ fn setup_seahorse_vortex(s: &mut Scene) {
     s.camera.focus = 1.6;
 }
 
+/// Moody deep-space look for the curated hybrids: teal shadows, warm highlights, soft glow, depth fog
+fn setup_deep_look(s: &mut Scene) {
+    s.set_palette(3);
+    s.color.scale = 0.25;
+    s.color.offset = 0.1;
+    s.apply_cinematic(4.0);
+    s.tone.exposure = 0.9;
+    s.tone.contrast = 1.15;
+    s.tone.saturation = 1.0;
+}
+
 /// Curated hybrid seeds: a seed + tweaks reproduces a look found with the randomizer.
 pub struct Recipe {
     pub seed: u64,
@@ -438,11 +449,11 @@ pub const PRESETS: &[Preset] = &[
     Preset { extra: Some(setup_seahorse_vortex), style: 2, recipe: -1, name: "Kleinian - Seahorse vortex", fractal: 1, variant: 2, iters: 80, params: &[(0, 1.89), (1, 0.1), (2, 0.68), (3, 0.45), (12, 0.8089), (13, 0.64), (14, 1.0), (15, 1.0)], cam_pos: [0.3, 0.2, -2.2], cam_target: [0.0, 0.0, 0.0], palette: 5, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
     Preset { extra: None, style: -1, recipe: -1, name: "Julia Relief - Seahorse spirals", fractal: 8, variant: 0, iters: 160, params: &[], cam_pos: [0.0, 1.1, -1.3], cam_target: [0.0, 0.0, 0.0], palette: 7, color_scale: 1.0, color_offset: 0.0, color_mode: 1, scale: 1.0, rot: [0.0; 3] },
     Preset { extra: None, style: 1, recipe: -1, name: "Julia Relief - Coral bloom", fractal: 8, variant: 0, iters: 200, params: &[(0, 0.6), (1, 0.505), (2, -0.086), (9, 0.06)], cam_pos: [0.15, 0.32, -0.9], cam_target: [0.0, -0.05, 0.0], palette: 8, color_scale: 2.0, color_offset: 0.0, color_mode: 1, scale: 1.0, rot: [0.0; 3] },
-    Preset { extra: None, style: -1, recipe: 0, name: "Hybrid - Bulb coral (seed 23)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
-    Preset { extra: None, style: -1, recipe: 1, name: "Hybrid - Hollow vault (seed 20)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
-    Preset { extra: None, style: -1, recipe: 2, name: "Hybrid - Fractured slab (seed 5)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
-    Preset { extra: None, style: -1, recipe: 3, name: "Hybrid - Shattered rock (seed 25)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
-    Preset { extra: None, style: -1, recipe: 4, name: "Hybrid - Lattice cube (seed 40)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: Some(setup_deep_look), style: -1, recipe: 0, name: "Hybrid - Bulb coral (seed 23)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: Some(setup_deep_look), style: -1, recipe: 1, name: "Hybrid - Hollow vault (seed 20)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: Some(setup_deep_look), style: -1, recipe: 2, name: "Hybrid - Fractured slab (seed 5)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: Some(setup_deep_look), style: -1, recipe: 3, name: "Hybrid - Shattered rock (seed 25)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: Some(setup_deep_look), style: -1, recipe: 4, name: "Hybrid - Lattice cube (seed 40)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
 ];
 
 // ---------------------------------------------------------------------------
