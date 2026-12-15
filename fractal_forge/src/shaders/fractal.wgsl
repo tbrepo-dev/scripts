@@ -39,7 +39,7 @@ struct U {
   sh:        array<vec4<f32>, 9>,
   p:         array<vec4<f32>, 4>,
   nz:        array<vec4<f32>, 4>,
-  ex:        array<vec4<f32>, 52>,  // [kind, mode, amp, freq] [octaves, lacunarity, gain, warp] [threshold, blend, colour mix, lipschitz] [offset xyz, -]
+  ex:        array<vec4<f32>, 53>,  // [kind, mode, amp, freq] [octaves, lacunarity, gain, warp] [threshold, blend, colour mix, lipschitz] [offset xyz, -]
   hy:        array<vec4<f32>, 32>,  // hybrid chain: 4 vec4 per stage: [kind a b c] + 3 rotation rows (row0.w = has rotation)
   gr:        array<vec4<f32>, 9>,   // gradient: gr[0] = [stop count (0 = cosine palette), wrap 0 repeat / 1 mirror / 2 clamp], gr[1..8] = [rgb, pos] sorted
   vx:        array<vec4<f32>, 5>,   // vortex: [cell offset xyz, blend], cell rotation rows (w: curl, core radius, -), [core rgb, core glow]
@@ -60,6 +60,13 @@ const PI: f32 = 3.14159265359;
 const TAU: f32 = 6.28318530718;
 
 var<private> g_trap: vec4<f32>;
+// soft minimum for orbit traps: removes the hard colour seams where a different iteration becomes the minimum
+fn tmin(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+  let k = 0.3;
+  let h = max(vec4<f32>(k) - abs(a - b), vec4<f32>(0.0)) / k;
+  return min(a, b) - h * h * k * 0.25;
+}
+
 var<private> g_noise: f32;
 var<private> g_seed: vec2<f32>;    // per pixel + per sample random (render only; 0 elsewhere)
 var<private> g_expo: f32 = 0.5;    // form exposure at the shaded point (colour mapping 7)
@@ -1703,7 +1710,16 @@ fn radiance(ro: vec3<f32>, rd: vec3<f32>) -> Rad {
     let cal = clamp(scene(p + n * h0) / h0, 0.1, 1.0);
     g_expo = clamp(scene(p + n * s_e) / (s_e * cal), 0.0, 1.0);
   }
-  let _d = scene(p);   // refresh g_trap at the hit point
+  // refresh g_trap at the hit point; 'colour blur' samples it at a random nearby spot on the surface so the
+  // accumulation turns the hard seams of the orbit colouring into soft gradients
+  var pc = p;
+  if (u.ex[52].x > 0.0) {
+    let ca = g_seed.x * TAU;
+    let cd = vec3<f32>(cos(ca), sin(ca), g_seed.y * 2.0 - 1.0);
+    let ct = cd - n * dot(cd, n);
+    pc = p + ct * eps * u.ex[52].x * (0.3 + g_seed.y);
+  }
+  let _d = scene(pc);
   var col = vec3<f32>(0.0);
   if (i32(u.ex[0].x + 0.5) == 2) {
     col = glass_shade(p, n, rd, eps, h.t);

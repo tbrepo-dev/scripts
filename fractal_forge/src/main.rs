@@ -267,6 +267,9 @@ fn headless(args: &[String]) -> Result<(), String> {
             let v: Vec<f32> = c.split(',').filter_map(|s| s.trim().parse().ok()).collect();
             if v.len() == 3 { sc.tone.exposure = v[0]; sc.tone.contrast = v[1]; sc.tone.saturation = v[2]; }
         }
+        if let Ok(c) = std::env::var("FF_CBLUR") {
+            sc.color.blur_px = c.parse().unwrap_or(0.0);
+        }
         if let Ok(c) = std::env::var("FF_DOF") {
             // aperture,focus
             let v: Vec<f32> = c.split(',').filter_map(|s| s.trim().parse().ok()).collect();

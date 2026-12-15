@@ -6,4 +6,4 @@ Build: `cargo build --release`
 Installer (Inno Setup 6): `ISCC.exe installer\fractal_forge.iss`  
 Headless test CLI: `fractal_forge --shot <preset|all> <dir> w h spp`
 
-Current version: 0.2.1
+Current version: 0.2.2

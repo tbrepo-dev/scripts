@@ -51,7 +51,7 @@ pub struct Uniforms {
     pub sh: [[f32; 4]; 9],
     pub p: [[f32; 4]; 4],
     pub nz: [[f32; 4]; 4],
-    pub ex: [[f32; 4]; 52],
+    pub ex: [[f32; 4]; 53],
     pub hy: [[f32; 4]; 32],
     pub gr: [[f32; 4]; 9],
     pub vx: [[f32; 4]; 5],
@@ -177,6 +177,7 @@ impl Uniforms {
             ex[3] = [m.glass_col[0], m.glass_col[1], m.glass_col[2], 0.0];
             ex[50] = [m.scatter_col[0], m.scatter_col[1], m.scatter_col[2], if m.kind == 0 { m.scatter } else { 0.0 }];
             ex[51] = [m.scatter_depth.max(1e-6), m.scatter_soft, s.shading.form_px.max(1.0), s.color.detail];
+            ex[52] = [s.color.blur_px, 0.0, 0.0, 0.0];
             ex[4] = [fr.color[0], fr.color[1], fr.color[2], fr.amount];
             ex[5] = [fr.power, fr.dark, 0.0, 0.0];
             ex[6] = [sh.fog_mode as f32, sh.fog_start, sh.fog_end, sh.fog_scatter];

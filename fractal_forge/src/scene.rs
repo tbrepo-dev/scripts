@@ -662,11 +662,13 @@ pub struct Coloring {
     pub stops: Vec<GradStop>,
     /// 'Form exposure' mapping: how much of the fractal's own fine colour detail rides on top of the form colour
     pub detail: f32,
+    /// blur the orbit-trap colour over this many pixels: hides the seams/swirls on smooth spheres (0 = off)
+    pub blur_px: f32,
 }
 impl Default for Coloring {
     fn default() -> Self {
         let p = &PALETTES[0];
-        Coloring { mode: 0, scale: 1.4, offset: 0.1, trap_mix: 0.0, palette: 0, a: p.a, b: p.b, c: p.c, d: p.d, grad_on: false, grad_wrap: 1, stops: gradient_preset(0), detail: 0.25 }
+        Coloring { mode: 0, scale: 1.4, offset: 0.1, trap_mix: 0.0, palette: 0, a: p.a, b: p.b, c: p.c, d: p.d, grad_on: false, grad_wrap: 1, stops: gradient_preset(0), detail: 0.25, blur_px: 0.0 }
     }
 }
 
@@ -1430,6 +1432,8 @@ impl Scene {
         self.color.scale = p.color_scale;
         self.color.offset = p.color_offset;
         self.color.mode = p.color_mode;
+        // Kleinian distance estimates under-read by varying amounts: a wide AO radius paints swirls on the smooth spheres
+        if p.fractal == 1 && p.variant < 2 && p.style < 0 { self.shading.ao_radius = 0.015; }
         self.camera.look_at(p.cam_pos, p.cam_target);
         self.camera.fov = 60.0;
         self.home = self.camera.clone();

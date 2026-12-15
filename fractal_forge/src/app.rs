@@ -2067,6 +2067,7 @@ impl App {
                     ui.selectable_value(&mut c.mode, i as u32, *n);
                 }
             });
+            ui.add(egui::Slider::new(&mut c.blur_px, 0.0..=40.0).text("colour blur (px)")).on_hover_text("Smooths the swirls and hard seams in the orbit colouring (smooth spheres look smooth all the way round). Measured in pixels; needs a few samples to settle. 0 = off");
             if c.mode == 7 {
                 ui.add(egui::Slider::new(&mut c.detail, 0.0..=1.0).text("detail in colour")).on_hover_text("Form exposure colours ridges and recesses in calm zones; this adds the fractal's own fine colour variation back on top");
             }
