@@ -16,14 +16,14 @@ Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
 [Files]
 Source: "..\target_share\release\fractal_forge.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\ReadMe.txt"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{group}\Fractal Forge"; Filename: "{app}\fractal_forge.exe"
-Name: "{autodesktop}\Fractal Forge"; Filename: "{app}\fractal_forge.exe"; Tasks: desktopicon
-[Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: "{autodesktop}\Fractal Forge"; Filename: "{app}\fractal_forge.exe"
 [Run]
 Filename: "{app}\fractal_forge.exe"; Description: "Launch Fractal Forge"; Flags: nowait postinstall skipifsilent
