@@ -31,7 +31,11 @@ pub struct Renderer {
     bgl_tm: wgpu::BindGroupLayout,
     bind0: wgpu::BindGroup,
     pipe_render: wgpu::RenderPipeline,
+    pipe_path: std::cell::OnceCell<wgpu::RenderPipeline>,
+    module: wgpu::ShaderModule,
+    pl_render: wgpu::PipelineLayout,
     pipe_tm: wgpu::RenderPipeline,
+    pipe_tm_hdr: wgpu::RenderPipeline,
     pipe_bloom: [wgpu::RenderPipeline; 3],
     dummy_view: wgpu::TextureView,
     _dummy: wgpu::Texture,
@@ -195,8 +199,8 @@ impl Renderer {
             dst_factor: wgpu::BlendFactor::OneMinusConstant,
             operation: wgpu::BlendOperation::Add,
         };
-        let pipe_render = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("render"),
+        let mk_render = |entry: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
             layout: Some(&pl_render),
             vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
             primitive: wgpu::PrimitiveState::default(),
@@ -204,7 +208,7 @@ impl Renderer {
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs_main"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: ACCUM_FMT,
@@ -215,6 +219,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let pipe_render = mk_render("fs_main");
         let pipe_tm = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("tonemap"),
             layout: Some(&pl_tm),
@@ -227,6 +232,22 @@ impl Renderer {
                 entry_point: Some("fs_tm"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState { format: DISPLAY_FMT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let pipe_tm_hdr = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tonemap_hdr"),
+            layout: Some(&pl_tm),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_tm"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_tm"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
@@ -269,7 +290,11 @@ impl Renderer {
             bgl_tm,
             bind0,
             pipe_render,
+            pipe_path: std::cell::OnceCell::new(),
+            module,
+            pl_render,
             pipe_tm,
+            pipe_tm_hdr,
             pipe_bloom,
             dummy_view,
             _dummy: dummy,
@@ -317,7 +342,7 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: ACCUM_FMT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let display = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -387,7 +412,9 @@ impl Renderer {
                 multiview_mask: None,
             });
             let w = 1.0 / (n as f64 + 1.0);
-            pass.set_pipeline(&self.pipe_render);
+            // path tracing (standard material only) uses its own pipeline, built the first time it is needed
+            let path = u.ex[7][3] > 0.5 && u.ex[0][0] < 0.5;
+            pass.set_pipeline(if path { self.path_pipeline() } else { &self.pipe_render });
             pass.set_bind_group(0, &self.bind0, &[]);
             pass.set_blend_constant(wgpu::Color { r: w, g: w, b: w, a: w });
             if let Some([x, y, rw, rh]) = rect {
@@ -398,7 +425,60 @@ impl Renderer {
         self.queue.submit(Some(enc.finish()));
     }
 
+    fn path_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.pipe_path.get_or_init(|| {
+            let t0 = std::time::Instant::now();
+            eprintln!("building the path tracer (first use only; can take a few minutes)...");
+            let blend = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::OneMinusConstant, operation: wgpu::BlendOperation::Add };
+            let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("path"),
+                layout: Some(&self.pl_render),
+                vertex: wgpu::VertexState { module: &self.module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.module,
+                    entry_point: Some("fs_path"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: ACCUM_FMT, blend: Some(wgpu::BlendState { color: blend, alpha: blend }), write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            eprintln!("path tracer ready after {:.0}s", t0.elapsed().as_secs_f32());
+            p
+        })
+    }
+
     pub fn tonemap(&self, t: &Targets, u: &Uniforms) {
+        self.tonemap_to(t, u, &t.display_view, &self.pipe_tm);
+    }
+
+    /// HDR10 frame: PQ-encoded Rec.2020 RGB as 16-bit values (0..65535), 3 per pixel.
+    /// `peak` = highlight headroom above paper white (e.g. 5 = ~1000 nits).
+    pub fn render_hdr10(&self, t: &Targets, u: &Uniforms, peak: f32) -> Vec<u16> {
+        let mut u2 = *u;
+        u2.ex[52][1] = 1.0;
+        u2.ex[52][2] = peak;
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("display_hdr"),
+            size: wgpu::Extent3d { width: t.w, height: t.h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.tonemap_to(t, &u2, &view, &self.pipe_tm_hdr);
+        let raw = self.readback(&tex, t.w, t.h, 8);
+        let halves: &[u16] = bytemuck::cast_slice(&raw);
+        halves.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).map(|b| (f16::from_bits(b).to_f32().clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect()
+    }
+
+    fn tonemap_to(&self, t: &Targets, u: &Uniforms, out_view: &wgpu::TextureView, out_pipe: &wgpu::RenderPipeline) {
         self.queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(u));
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tonemap") });
         if u.ex[18][0] > 0.0 || u.ex[20][2] > 0.0 {
@@ -432,7 +512,7 @@ impl Renderer {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tonemap"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.display_view,
+                    view: out_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
@@ -442,7 +522,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipe_tm);
+            pass.set_pipeline(out_pipe);
             pass.set_bind_group(0, &self.bind0, &[]);
             pass.set_bind_group(1, &t.tm_bg, &[]);
             pass.draw(0..3, 0..1);
@@ -491,6 +571,17 @@ impl Renderer {
     /// 8-bit sRGB RGBA (premultiplied alpha, as rendered)
     pub fn read_ldr(&self, t: &Targets) -> Vec<u8> {
         self.readback(&t.display, t.w, t.h, 4)
+    }
+
+    /// put a picture rendered elsewhere (linear, premultiplied) into the accumulation buffer, ready for `tonemap`
+    pub fn upload(&self, t: &Targets, px: &[[f32; 4]]) {
+        let bits: Vec<u16> = px.iter().flat_map(|p| p.map(|v| half::f16::from_f32(v).to_bits())).collect();
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &t.accum, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(&bits),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(t.w * 8), rows_per_image: Some(t.h) },
+            wgpu::Extent3d { width: t.w, height: t.h, depth_or_array_layers: 1 },
+        );
     }
 
     /// linear float RGBA (premultiplied)

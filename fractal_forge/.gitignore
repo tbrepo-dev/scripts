@@ -1,5 +1,6 @@
 /target
 /target_test
 /shots
-/versions
 /installer/Output
+/versions
+/target_share

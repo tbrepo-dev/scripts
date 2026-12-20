@@ -68,6 +68,7 @@ fn tmin(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
 }
 
 var<private> g_noise: f32;
+var<private> g_rng: u32 = 0u;
 var<private> g_seed: vec2<f32>;    // per pixel + per sample random (render only; 0 elsewhere)
 var<private> g_expo: f32 = 0.5;    // form exposure at the shaded point (colour mapping 7)
 
@@ -740,6 +741,53 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
   return mix(b, a, h) - kk * h * (1.0 - h);
 }
 
+// ----------------------------------------------------------------------------
+//  FRACTAL 9 : LATTICE SHELL - a warped gyroid wall punched with rounded holes at several sizes
+//  p0: shell frequency, wall half thickness, warp, hole radius (of a cell) | p1: hole levels, level ratio, lip rounding, shell offset
+//  p2: rust patches, seed, world radius, hole cell size
+// ----------------------------------------------------------------------------
+fn de_shell(p0: vec3<f32>) -> f32 {
+  let f = u.p[0].x;
+  let th = u.p[0].y;
+  let warp = u.p[0].z;
+  let seed = u.p[2].y;
+  let q = p0 + warp * sin(p0.yzx * 1.3 + vec3<f32>(seed, seed * 1.7 + 2.0, seed * 2.3 + 4.0));
+  let x = q * f;
+  let s = sin(x);
+  let c = cos(x);
+  let g = dot(s, c.zxy) - u.p[1].w;
+  let gr = vec3<f32>(c.x * c.z - s.y * s.x, c.y * c.x - s.z * s.y, c.z * c.y - s.x * s.z);
+  let mid = abs(g) / max(length(gr), 0.7) / f;        // distance to the wall's mid surface
+  var d = mid - th;
+  var cell = max(u.p[2].w, 0.01);
+  let levels = clamp(i32(u.p[1].x + 0.5), 0, min(i32(u.setup.z + 0.5), 5));
+  for (var l = 0; l < levels; l++) {
+    // every cell holds one jittered sphere; subtracting them punches the holes
+    let cp = q / cell + vec3<f32>(f32(l) * 0.37);
+    let base = vec3<i32>(floor(cp - 0.5));
+    var best = 0.35;                                   // cells outside the 2x2x2 block are at least this far
+    for (var k = 0; k < 8; k++) {
+      let id = base + vec3<i32>(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+      let h = hash01(id + vec3<i32>(l * 101 + i32(seed) * 13));
+      let ctr = vec3<f32>(id) + 0.5 + (h - 0.5) * 0.3;
+      let rr = u.p[0].w * (0.72 + 0.5 * fract(h.x * 7.13 + h.y * 3.71));
+      best = min(best, length(cp - ctr) - rr);
+    }
+    let cut = -best * cell;
+    let k = max(u.p[1].z * cell * 0.12, 1e-5);         // rounded lip around each hole
+    let hh = clamp(0.5 - 0.5 * (cut - d) / k, 0.0, 1.0);
+    d = mix(cut, d, hh) + k * hh * (1.0 - hh);
+    cell *= u.p[1].y;
+  }
+  // colour coordinate for orbit mapping: 1 on the faces, falling towards 0 deep inside a hole wall; rust patches pull it down
+  let face = smoothstep(0.1, 0.98, mid / max(th, 1e-4));
+  let patchy = smoothstep(-0.05, 0.45, gnoise(q * 1.15 + vec3<f32>(seed * 3.1))) * u.p[2].x;
+  let v = clamp(face * (1.0 - 0.5 * patchy) + 0.08 * gnoise(q * 7.0), 0.0, 1.0);
+  g_trap = vec4<f32>(v, v, v, v * v);
+  d = max(d, length(p0) - u.p[2].z);
+  return d / (1.0 + abs(warp) * 1.3);
+}
+
 fn de_raw(p: vec3<f32>) -> f32 {
   let id = i32(u.setup.x + 0.5);
   if (id == 0) { return de_bulb(p); }
@@ -750,6 +798,7 @@ fn de_raw(p: vec3<f32>) -> f32 {
   if (id == 5) { return de_menger(p); }
   if (id == 7) { return de_hybrid(p); }
   if (id == 8) { return de_jrelief(p); }
+  if (id == 9) { return de_shell(p); }
   return de_mbox(p);
 }
 
@@ -1044,20 +1093,30 @@ fn march(ro: vec3<f32>, rd: vec3<f32>, max_steps: i32) -> Hit {
   return h;
 }
 
+// Monte Carlo soft shadow (PBRT 3rd ed. ch. 13): each sample sends ONE ray to a random point of the light's disc and
+// asks only "blocked or not"; accumulation averages them into the penumbra. The old one-ray shortcut sized the penumbra
+// from the distance estimate, whose jumps on Kleinians painted jagged ridges and bands that more samples never removed.
+// 'shadow sharpness' k = 1 / angular radius of the light.
 fn soft_shadow(p: vec3<f32>, l: vec3<f32>, n: vec3<f32>, eps: f32, tmax: f32) -> f32 {
   let k = max(u.shade3.y, 0.5);
-  var res = 1.0;
-  var t = eps * 4.0;
-  let o = p + n * eps * 2.0;
-  for (var i = 0; i < 72; i++) {
-    let h = scene(o + l * t);
+  var axis = vec3<f32>(1.0, 0.0, 0.0);
+  if (abs(l.x) > 0.9) { axis = vec3<f32>(0.0, 1.0, 0.0); }
+  let tx = normalize(cross(axis, l));
+  let ty = cross(l, tx);
+  let r = sqrt(g_seed.x) / k;                 // uniform over the disc
+  let phi = TAU * g_seed.y;
+  let dir = normalize(l + (tx * cos(phi) + ty * sin(phi)) * r);
+  if (dot(n, dir) <= 0.0) { return 0.0; }
+  let o = p + n * eps * 3.0;
+  var t = eps * 2.0;
+  for (var i = 0; i < 200; i++) {
+    let h = scene(o + dir * t);
     if (h < eps * 0.5) { return 0.0; }
-    res = min(res, k * h / t);
-    t += clamp(h, eps, tmax * 0.1);
-    if (res < 0.002 || t > tmax) { break; }
+    // late in a long ray the minimum step grows, so cautious estimates cannot use up every step in open air
+    t += max(h * u.march.w, max(eps * 0.5, select(0.0, t * 0.02, i > 90)));
+    if (t > tmax) { return 1.0; }
   }
-  let r = clamp(res, 0.0, 1.0);
-  return r * r * (3.0 - 2.0 * r);
+  return 0.0;                                 // out of steps: stuck in a crevice
 }
 
 fn ao_geo(p: vec3<f32>, n: vec3<f32>) -> f32 { return ao_geo_r(p, n, u.shade1.w); }
@@ -1312,7 +1371,7 @@ struct MatOut {
 
 // Everything that defines the surface *material* at a point (palette, tint, grunge, wear, dirt, bump).
 // Used by the renderer and by the PBR texture bake.
-fn eval_material(p: vec3<f32>, n_in: vec3<f32>, steps: f32, eps: f32, e_curv: f32, ao_rad: f32, full: bool, force_cur: bool) -> MatOut {
+fn eval_material(p: vec3<f32>, n_in: vec3<f32>, steps: f32, eps: f32, e_curv: f32, ao_rad: f32, full: bool, force_cur: bool, probes: bool, cur_in: f32) -> MatOut {
   var m: MatOut;
   var n = n_in;
   var alb = albedo_from_trap(p);          // g_trap from the last scene() call near p
@@ -1321,10 +1380,10 @@ fn eval_material(p: vec3<f32>, n_in: vec3<f32>, steps: f32, eps: f32, e_curv: f3
   var metal = u.shade1.y;
   var spec_k = u.shade2.w;
   var ao = 1.0;
-  if (full) { ao = ao_geo_r(p, n_in, ao_rad); }
+  if (full && probes) { ao = ao_geo_r(p, n_in, ao_rad); }   // the path tracer finds occlusion with real rays instead
   let step_ao = 1.0 - clamp(steps * 1.3, 0.0, 1.0) * u.flags.y;
   let occl = ao * step_ao;
-  var cur = 0.0;
+  var cur = cur_in;
   var slope = vec3<f32>(0.0);   // accumulated bump slope (texture + grunge), applied last so coatings can cover it
   var cover = 0.0;              // how much dirt / worn edge buries the base texture's relief
 
@@ -1364,7 +1423,7 @@ fn eval_material(p: vec3<f32>, n_in: vec3<f32>, steps: f32, eps: f32, e_curv: f3
     }
     alb = alb * mix(1.0, 0.55 + 0.9 * g, u.ex[10].w);
     rough = clamp(rough + (g - 0.5) * u.ex[9].z * 1.4, 0.03, 1.0);
-    if (want_mask || force_cur) {
+    if ((want_mask || force_cur) && probes) {
       cur = curvature(p, n_in, e_curv);
     }
     if (want_mask) {
@@ -1402,7 +1461,7 @@ fn basic_material(p: vec3<f32>, n: vec3<f32>) -> MatOut {
 
 fn shade(p: vec3<f32>, n_in: vec3<f32>, rd: vec3<f32>, steps: f32, eps: f32, t: f32, refl: vec3<f32>) -> vec3<f32> {
   let pix = 2.0 * u.cam_pos.w / u.view.y;
-  let mo = eval_material(p, n_in, steps, eps, max(pix * t * u.ex[10].x, eps), u.shade1.w, true, false);
+  let mo = eval_material(p, n_in, steps, eps, max(pix * t * u.ex[10].x, eps), u.shade1.w, true, false, true, 0.0);
   return shade_mat(p, rd, eps, refl, mo);
 }
 
@@ -1726,7 +1785,10 @@ fn radiance(ro: vec3<f32>, rd: vec3<f32>) -> Rad {
   } else {
     let r = reflect(rd, n);
     let rough = clamp(u.shade1.x, 0.03, 1.0);
-    var refl = env_sample(r, rough * u.dof.w * 0.9);
+    // 'reflection softness': glossy non-metals blur the environment at least this much, so a sky/ground horizon
+    // never draws a hard band across a smooth sphere
+    let rrough = max(rough, u.ex[52].w * (1.0 - clamp(u.shade1.y, 0.0, 1.0)));
+    var refl = env_sample(r, rrough * u.dof.w * 0.9);
     if (u.shade3.w > 0.5 && u.shade2.z > 0.0) {
       let ro2 = p + n * eps * 3.0;
       let h2 = march(ro2, r, max(i32(u.march.x) / 2, 16));
@@ -1755,6 +1817,327 @@ fn radiance(ro: vec3<f32>, rd: vec3<f32>) -> Rad {
   col += glow;
   out.c = col;
   out.a = 1.0;
+  return out;
+}
+
+// ----------------------------------------------------------------------------
+//  path tracer (ex[7].w = bounces, ex[5].z = angular radius of the sun): soft sun / light shadows, sky light and
+//  colour bleeding from real rays, no ambient-occlusion estimate (so none of its seams on uneven distance fields)
+// ----------------------------------------------------------------------------
+fn frand() -> f32 {
+  g_rng = pcg(g_rng);
+  return f32(g_rng) / 4294967295.0;
+}
+fn rand_unit() -> vec3<f32> {
+  let z = frand() * 2.0 - 1.0;
+  let a = frand() * TAU;
+  let r = sqrt(max(0.0, 1.0 - z * z));
+  return vec3<f32>(r * cos(a), r * sin(a), z);
+}
+// ---- microfacet BSDF (PBRT 3rd ed. ch. 8 and 14: Trowbridge-Reitz / GGX, Smith masking, visible-normal sampling)
+struct Surf { n: vec3<f32>, v: vec3<f32>, diff: vec3<f32>, f0: vec3<f32>, a: f32, ps: f32 };
+fn schlick(f0: vec3<f32>, c: f32) -> vec3<f32> {
+  return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - c, 0.0, 1.0), 5.0);
+}
+fn smith_lambda(c: f32, a: f32) -> f32 {
+  let c2 = max(c * c, 1e-6);
+  return 0.5 * (sqrt(1.0 + a * a * (1.0 - c2) / c2) - 1.0);
+}
+// rgb = f * cos(theta_l), w = the pdf with which this file samples direction l
+fn bsdf_eval(s: Surf, l: vec3<f32>) -> vec4<f32> {
+  let ndl = dot(s.n, l);
+  if (ndl <= 0.0) { return vec4<f32>(0.0); }
+  let ndv = max(dot(s.n, s.v), 1e-4);
+  let h = normalize(s.v + l);
+  let ndh = max(dot(s.n, h), 0.0);
+  let a2 = s.a * s.a;
+  let k = ndh * ndh * (a2 - 1.0) + 1.0;
+  let dd = a2 / max(PI * k * k, 1e-9);
+  let lv = smith_lambda(ndv, s.a);
+  let g = 1.0 / (1.0 + lv + smith_lambda(ndl, s.a));
+  let spec = schlick(s.f0, dot(s.v, h)) * (dd * g / (4.0 * ndv * ndl));
+  let diff = s.diff * (vec3<f32>(1.0) - schlick(s.f0, ndv)) / PI;
+  let pdf = s.ps * dd / ((1.0 + lv) * 4.0 * ndv) + (1.0 - s.ps) * ndl / PI;
+  return vec4<f32>((diff + spec) * ndl, pdf);
+}
+// a direction: from the visible microfacet normals (Heitz 2018) with probability ps, else cosine-weighted
+fn bsdf_sample(s: Surf) -> vec3<f32> {
+  if (frand() >= s.ps) { return normalize(s.n + rand_unit() * 0.999); }
+  var axis = vec3<f32>(1.0, 0.0, 0.0);
+  if (abs(s.n.x) > 0.9) { axis = vec3<f32>(0.0, 1.0, 0.0); }
+  let tx = normalize(cross(axis, s.n));
+  let ty = cross(s.n, tx);
+  let ve = vec3<f32>(dot(s.v, tx), dot(s.v, ty), max(dot(s.v, s.n), 1e-4));
+  let vh = normalize(vec3<f32>(s.a * ve.x, s.a * ve.y, ve.z));
+  let len2 = vh.x * vh.x + vh.y * vh.y;
+  var t1 = vec3<f32>(1.0, 0.0, 0.0);
+  if (len2 > 1e-7) { t1 = vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(len2); }
+  let t2 = cross(vh, t1);
+  let r = sqrt(frand());
+  let phi = TAU * frand();
+  let p1 = r * cos(phi);
+  let p2 = mix(sqrt(max(0.0, 1.0 - p1 * p1)), r * sin(phi), 0.5 * (1.0 + vh.z));
+  let nh = p1 * t1 + p2 * t2 + sqrt(max(0.0, 1.0 - p1 * p1 - p2 * p2)) * vh;
+  let m = normalize(vec3<f32>(s.a * nh.x, s.a * nh.y, max(nh.z, 1e-6)));
+  return reflect(-s.v, m.x * tx + m.y * ty + m.z * s.n);
+}
+// multiple importance sampling weight (power heuristic)
+fn mis(a: f32, b: f32) -> f32 { return a * a / max(a * a + b * b, 1e-12); }
+
+// Written as a state machine with ONE scene() call: every call site inlines a full copy of every fractal, and
+// separate march / normal / shadow functions made the shader take many minutes to compile.
+// phases: 0 march a camera / bounce ray, 1 normal (4 taps + the point itself), 2 march a shadow ray
+fn path_trace(ro: vec3<f32>, rd: vec3<f32>) -> Rad {
+  let bounces = i32(u.ex[7].w + 0.5);
+  let pix = 2.0 * u.cam_pos.w / u.view.y;
+  let max_steps = i32(u.march.x);
+  let nl = min(i32(u.ex[48].x + 0.5), 6);
+  let gfall = max(u.glow_col.w, 0.5);
+  var o = ro;
+  var d = rd;
+  var thr = vec3<f32>(1.0);
+  var sum = vec3<f32>(0.0);
+  var travelled = 0.0;
+  var t0 = 0.0;
+  var p_first = ro;
+  var march_glow = 0.0;
+  var out: Rad;
+  out.a = 1.0;
+
+  var phase = 0;
+  var b = 0;          // bounce number
+  var t = 0.0;        // distance along the current ray
+  var i = 0;          // step on the current ray / tap of the normal
+  var eps = 1e-6;
+  var p = ro;
+  var n = vec3<f32>(0.0);
+  var nsum = vec3<f32>(0.0);
+  var frame = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+  var size = 1e-6;
+  var mo: MatOut;
+  var sf: Surf;
+  var v = -rd;
+  var cur = 0.0;    // curvature at the hit, measured like curvature() but through the one scene() call
+  var ce = 1e-6;
+  var dc = 1.0;
+  var s4 = 0.0;
+  var pb = 1.0;       // pdf of the last sampled bounce direction
+  // the sun is a cone of light: next-event sampling and bounce rays that hit it are combined by MIS
+  let sun_cos = cos(max(u.ex[5].z, 0.01));
+  let sun_pdf = 1.0 / (TAU * (1.0 - sun_cos));
+  let sun_axis = normalize(u.sun_dir.xyz);
+  let sun_e = u.sun_col.rgb * u.sun_dir.w * PI;    // irradiance in the units of f * cos
+  var direct = vec3<f32>(0.0);
+  var light = 0;      // next light to sample
+  var ldir = vec3<f32>(0.0, 1.0, 0.0);
+  var ltmax = 0.0;
+  var contrib = vec3<f32>(0.0);
+  var lit = false;    // the shadow ray just finished unblocked
+
+  for (var it = 0; it < 40000; it++) {
+    var q = p;
+    if (phase == 0) { q = o + d * t; }
+    else if (phase == 1) {
+      if (i < 4) { q = p + frame * tetra_dir(i) * size; }
+      else if (i < 9) {
+        var helper = vec3<f32>(0.0, 1.0, 0.0);
+        if (abs(n.y) > 0.9) { helper = vec3<f32>(1.0, 0.0, 0.0); }
+        let t1 = normalize(cross(n, helper));
+        let t2 = cross(n, t1);
+        q = p + n * ce * 1.5;
+        if (i == 5) { q += t1 * ce; } else if (i == 6) { q -= t1 * ce; } else if (i == 7) { q += t2 * ce; } else if (i == 8) { q -= t2 * ce; }
+      }
+    }
+    else { q = p + n * eps * 8.0 + ldir * t; }
+
+    let dist = scene(q);
+
+    var next_light = false;
+    if (phase == 0) {
+      let e = max(pix * (travelled + t) * u.march.y, 1e-7) * select(0.25, 1.0, b == 0);
+      if (b == 0) { march_glow += exp(-dist / (max(t, 1e-4) * pix * gfall)) * 0.02; }
+      if (dist < e) {
+        travelled += t;
+        eps = e;
+        p = q;
+        phase = 1; i = 0; nsum = vec3<f32>(0.0);
+        // normal stencil, randomly turned and resized for 'form smoothing' (see calc_normal_form)
+        size = eps * 0.7;
+        frame = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+        if (u.ex[51].z > 1.0) {
+          let ax = rand_unit();
+          let ang = frand() * TAU;
+          let c = cos(ang); let s = sin(ang); let k = 1.0 - c;
+          frame = mat3x3<f32>(
+            vec3<f32>(k * ax.x * ax.x + c, k * ax.x * ax.y + s * ax.z, k * ax.x * ax.z - s * ax.y),
+            vec3<f32>(k * ax.x * ax.y - s * ax.z, k * ax.y * ax.y + c, k * ax.y * ax.z + s * ax.x),
+            vec3<f32>(k * ax.x * ax.z + s * ax.y, k * ax.y * ax.z - s * ax.x, k * ax.z * ax.z + c));
+          size = mix(size, size * u.ex[51].z, 0.35 + 0.65 * frand());
+        }
+        continue;
+      }
+      // secondary rays take growing minimum steps: cautious estimates (Kleinians) would otherwise use up every
+      // step in open air and read as blocked
+      t += max(dist * u.march.w, select(0.0, t * 0.02, b > 0 && i > 90));
+      i++;
+      var limit = max_steps;
+      if (b > 0) { limit = max(max_steps / 2, 96); }
+      if (t <= u.march.z && i < limit) { continue; }
+      // ---- the ray left the scene
+      if (b == 0) {
+        var bg = background(d) * u.sky.w;
+        if (u.sky.w < 0.5 && u.dof.z < 0.5) { bg = u.fog_col.rgb; }
+        if (u.ex[7].x > 0.5 && fog_active()) {
+          var zsky = 3.0 / max(u.shade2.x, 1e-3);
+          if (i32(u.ex[6].x + 0.5) == 2) { zsky = u.ex[6].z; }
+          bg = fog_apply_zd(bg, d, zsky);
+        }
+        if (nl > 0) { bg += light_volumes(o, d, 1e4); }
+        out.c = bg + u.glow_col.rgb * march_glow * u.shade2.y;
+        if (u.dof.z > 0.5) { out.a = 0.0; }
+        return out;
+      }
+      if (b > 0 && t <= u.march.z) { break; }   // out of steps: stuck in a crevice, no sky
+      // sky light; a bounce ray inside the sun cone also collects the sun, weighted against the shadow ray
+      var le = min(env_sample(d, 3.0), vec3<f32>(4.0));
+      // the physical sky map has the sun baked in: keep it out here, or the sun is counted twice
+      if (u.sky.x < 0.5 && dot(d, sun_axis) > 0.985) { le = min(le, vec3<f32>(1.0)); }
+      if (dot(d, sun_axis) > sun_cos) { le += sun_e * sun_pdf * mis(pb, sun_pdf); }
+      sum += min(thr * le, vec3<f32>(8.0));
+      break;
+    } else if (phase == 1) {
+      if (i < 4) {
+        nsum += frame * tetra_dir(i) * dist;
+        i++;
+        if (i == 4) {
+          n = nsum / max(length(nsum), 1e-20);
+          if (dot(nsum, nsum) < 1e-30) { n = -d; }   // all taps inside the set: no slope to read (was NaN -> white dots)
+          if (dot(n, d) > 0.0) { n = -n; }
+          cur = 0.0;
+          s4 = 0.0;
+          ce = max(pix * travelled * u.ex[10].x, eps);
+          if (b > 0 || (u.ex[9].x <= 0.0 && u.ex[9].y <= 0.0)) { i = 9; }    // no curvature-driven masks
+        }
+        continue;
+      }
+      if (i < 9) {
+        if (i == 4) { dc = max(dist, 1e-9); } else { s4 += dist; }
+        i++;
+        if (i == 9) { cur = 1.5 * (s4 - 4.0 * dc) / dc; }
+        continue;
+      }
+      // ---- the last sample sat on the point itself: the orbit trap now belongs to it
+      mo = eval_material(p, n, 0.0, eps, eps, u.shade1.w, b == 0, false, false, cur);
+      n = mo.n;
+      v = -d;
+      sf.n = n;
+      sf.v = v;
+      sf.diff = mo.alb * (1.0 - mo.metal);
+      sf.f0 = mix(vec3<f32>(0.04 * mo.spec_k * 2.0), mo.alb, mo.metal);
+      sf.a = max(mo.rough * mo.rough, 0.002);
+      let fv = schlick(sf.f0, max(dot(n, v), 0.0));
+      let lum = vec3<f32>(0.2126, 0.7152, 0.0722);
+      sf.ps = clamp(dot(fv, lum) / max(dot(fv, lum) + dot(sf.diff, lum), 1e-4), 0.1, 0.9);
+      direct = vec3<f32>(0.0);
+      light = 0;
+      lit = false;
+      next_light = true;
+    } else {
+      let blocked = dist < eps * 0.5;
+      if (!blocked) {
+        t += max(dist * u.march.w, max(eps * 0.5, select(0.0, t * 0.02, i > 90)));
+        i++;
+        if (t <= ltmax && i < 200) { continue; }
+        lit = t > ltmax;
+      }
+      next_light = true;
+    }
+
+    if (!next_light) { continue; }
+    // ---- direct light: sun (slot 0) and the dropped lights, one shadow ray each
+    if (lit) { direct += contrib; lit = false; }
+    var casting = false;
+    loop {
+      if (light > nl) { break; }
+      var li = vec3<f32>(0.0);
+      ltmax = u.tm.y;
+      if (light == 0) {
+        // uniform direction inside the sun cone
+        var axis = vec3<f32>(1.0, 0.0, 0.0);
+        if (abs(sun_axis.x) > 0.9) { axis = vec3<f32>(0.0, 1.0, 0.0); }
+        let tx = normalize(cross(axis, sun_axis));
+        let ty = cross(sun_axis, tx);
+        let ct = 1.0 - frand() * (1.0 - sun_cos);
+        let st = sqrt(max(0.0, 1.0 - ct * ct));
+        let phi = TAU * frand();
+        ldir = sun_axis * ct + (tx * cos(phi) + ty * sin(phi)) * st;
+        li = sun_e;
+      } else {
+        let lp = u.ex[20 + 4 * light];
+        let lcw = u.ex[21 + 4 * light];
+        let dv = lp.xyz + rand_unit() * lp.w * 0.08 - p;      // a small ball of a light: soft shadow edges
+        let dl = max(length(dv), 1e-6);
+        ldir = dv / dl;
+        ltmax = dl;
+        var att = 1.0 / (1.0 + dl * dl / (lp.w * lp.w));
+        if (lcw.w > 0.5) {
+          let ldr = u.ex[22 + 4 * light];
+          att = att * smoothstep(ldr.w, max(u.ex[23 + 4 * light].x, ldr.w + 1e-4), dot(-ldir, ldr.xyz));
+        }
+        li = lcw.rgb * att * PI;
+      }
+      let is_sun = light == 0;
+      light++;
+      let fc = bsdf_eval(sf, ldir);
+      if (max(fc.x, max(fc.y, fc.z)) <= 0.0 || max(li.x, max(li.y, li.z)) <= 0.0) { continue; }
+      var w = 1.0;
+      if (is_sun && b < bounces) { w = mis(sun_pdf, fc.w); }   // no bounce ray follows the last vertex
+      contrib = min(fc.rgb * li * w, vec3<f32>(10.0));
+      if (u.shade3.z > 0.5) { casting = true; break; }
+      direct += contrib;
+    }
+    if (casting) { phase = 2; t = eps * 2.0; i = 0; continue; }
+
+    // ---- every light done: add this surface and pick the next ray
+    var here = thr * direct;
+    if (b == 0) {
+      t0 = travelled;
+      p_first = p;
+      let fterm = pow(clamp(1.0 - max(dot(n, v), 0.0), 0.0, 1.0), max(u.ex[5].x, 0.1));
+      here = here * (1.0 - u.ex[5].y * (1.0 - fterm)) + u.ex[4].rgb * u.ex[4].w * fterm;
+    } else {
+      here = min(here, vec3<f32>(4.0));      // fireflies
+    }
+    sum += here;
+    if (b >= bounces) { break; }
+    let start = p + n * eps * 8.0;
+    let next = bsdf_sample(sf);
+    let fc = bsdf_eval(sf, next);
+    if (fc.w <= 1e-6) { break; }
+    thr = thr * fc.rgb / fc.w;
+    pb = fc.w;
+    d = next;
+    // Russian roulette (PBRT 13.7): end weak paths early without darkening the average
+    if (b >= 2) {
+      let q = max(0.05, 1.0 - max(thr.x, max(thr.y, thr.z)));
+      if (frand() < q) { break; }
+      thr = thr / (1.0 - q);
+    }
+    o = start;
+    b++;
+    phase = 0; t = 0.0; i = 0;
+  }
+
+  var col = min(sum, vec3<f32>(10.0));
+  if (u.vx[4].w > 0.0) {
+    let s = u.xr0.w;
+    let q = vec3<f32>(dot(u.xr0.xyz, p_first), dot(u.xr1.xyz, p_first), dot(u.xr2.xyz, p_first)) / s;
+    let f = exp(-length(q.xy) / u.vx[2].w);
+    col = mix(col, col * u.vx[4].rgb * 1.6, f) + u.vx[4].rgb * (u.vx[4].w * f);
+  }
+  col = fog_apply(col, rd, t0);
+  if (nl > 0) { col += light_volumes(ro, rd, t0); }
+  out.c = col + u.glow_col.rgb * march_glow * u.shade2.y;
   return out;
 }
 
@@ -1789,10 +2172,44 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     ro = ro + u.cam_right.xyz * (cos(a) * r) + u.cam_up.xyz * (sin(a) * r);
     rd = normalize(fp - ro);
   }
-  let rr = radiance(ro, rd);
+  var rr: Rad;
+  rr = radiance(ro, rd);
   var c = rr.c;
   // clamp fireflies / NaN
-  if (!(c.x == c.x) || !(c.y == c.y) || !(c.z == c.z)) { c = vec3<f32>(0.0); }
+  if (!(c.x == c.x) || !(c.y == c.y) || !(c.z == c.z)) { c = env_sample(rd, 6.0); }   // a bad sample must not leave a black speck
+  c = min(c, vec3<f32>(60.0));
+  // premultiplied alpha
+  return vec4<f32>(c * select(1.0, rr.a, u.dof.z > 0.5), rr.a);
+}
+
+// the path tracer has its own entry point (and pipeline): one shader holding both renderers took many minutes to compile
+@fragment
+fn fs_path(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+  let px = frag.xy;
+  let sidx = u32(u.setup.w);
+  let rnd = rand2(px, sidx);
+  g_seed = rand2(px, sidx * 3u + 7919u);
+  let uv = (px + vec2<f32>(u.view.z, u.view.w)) / u.view.xy;
+  var ndc = uv * 2.0 - 1.0;
+  ndc.y = -ndc.y;
+  let aspect = u.view.x / u.view.y;
+  let tf = u.cam_pos.w;
+  let dir = normalize(u.cam_fwd.xyz + u.cam_right.xyz * (ndc.x * aspect * tf) + u.cam_up.xyz * (ndc.y * tf));
+  var ro = u.cam_pos.xyz;
+  var rd = dir;
+  if (u.dof.y > 0.0) {
+    let fp = ro + dir * (u.dof.x / max(dot(dir, u.cam_fwd.xyz), 1e-3));
+    let a = rnd.x * TAU;
+    let r = sqrt(rnd.y) * u.dof.y;
+    ro = ro + u.cam_right.xyz * (cos(a) * r) + u.cam_up.xyz * (sin(a) * r);
+    rd = normalize(fp - ro);
+  }
+  var rr: Rad;
+  g_rng = pcg(u32(px.x) + pcg(u32(px.y) + pcg(sidx * 7919u + 1u)));
+  rr = path_trace(ro, rd);
+  var c = rr.c;
+  // clamp fireflies / NaN
+  if (!(c.x == c.x) || !(c.y == c.y) || !(c.z == c.z)) { c = env_sample(rd, 6.0); }   // a bad sample must not leave a black speck
   c = min(c, vec3<f32>(60.0));
   // premultiplied alpha
   return vec4<f32>(c * select(1.0, rr.a, u.dof.z > 0.5), rr.a);
@@ -1880,6 +2297,7 @@ fn fs_tm(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
   }
   // white balance (linear light)
   c = c * vec3<f32>(1.0 + 0.3 * u.ex[20].x, 1.0 - 0.18 * u.ex[20].y, 1.0 - 0.3 * u.ex[20].x);
+  let Ls = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);   // scene luminance, for the HDR highlight extension
   let mode = i32(u.tone.w + 0.5);
   if (mode == 0) { c = aces(c); }
   else if (mode == 1) { c = c / (vec3<f32>(1.0) + c); }
@@ -1899,6 +2317,36 @@ fn fs_tm(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let q = (uv - vec2<f32>(0.5)) * vec2<f32>(dimsf.x / dimsf.y, 1.0);
     let v = smoothstep(0.25, 0.25 + 0.95 * max(u.ex[19].y, 0.05), length(q));
     c = c * (1.0 - u.ex[19].x * v);
+  }
+  if (u.ex[52].y > 0.5) {
+    // ---- HDR10 output: identical grade up to the highlight shoulder, then bright areas climb above paper white
+    // (1.0 = 203 nits) towards the display peak instead of clipping. Output is Rec.2020 primaries + PQ curve.
+    let peak = max(u.ex[52].z, 1.5);
+    let ysdr = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+    let over = max(Ls - 0.8, 0.0);
+    let extra = (peak - 1.0) * (1.0 - exp(-over * 0.6 / (peak - 1.0)));
+    let g = (ysdr + extra) / ysdr;
+    var hdr = c * g;
+    // Rec.709 -> Rec.2020 primaries
+    let m = mat3x3<f32>(
+      vec3<f32>(0.6274039, 0.0690973, 0.0163914),
+      vec3<f32>(0.3292830, 0.9195404, 0.0880133),
+      vec3<f32>(0.0433131, 0.0113623, 0.8955953));
+    hdr = max(m * hdr, vec3<f32>(0.0));
+    // PQ (SMPTE ST 2084): 1.0 here = 203 nits
+    let Y = clamp(hdr * (203.0 / 10000.0), vec3<f32>(0.0), vec3<f32>(1.0));
+    let m1 = 0.1593017578125; let m2 = 78.84375; let c1 = 0.8359375; let c2 = 18.8515625; let c3 = 18.6875;
+    let yp = pow(Y, vec3<f32>(m1));
+    let pq = pow((c1 + c2 * yp) / (vec3<f32>(1.0) + c3 * yp), vec3<f32>(m2));
+    var alpha_h = clamp(s.a, 0.0, 1.0);
+    if (u.ex[19].w > 0.0) {
+      let fa = dimsf.x / dimsf.y;
+      if (u.ex[19].w > fa) {
+        let bar = 0.5 * (1.0 - fa / u.ex[19].w);
+        if (uv.y < bar || uv.y > 1.0 - bar) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+      }
+    }
+    return vec4<f32>(pq, alpha_h);
   }
   // sRGB encode
   let lo = c * 12.92;
@@ -1982,7 +2430,7 @@ fn cs_points(@builtin(global_invocation_id) gid: vec3<u32>) {
   let _d = scene(p);
   let ao_rad = max(u.shade1.w, h * 4.0);
   let e_curv = max(h * 0.5 * u.ex[10].x, h * 0.25);
-  let mo = eval_material(p, n0, 0.0, h * 0.1, e_curv, ao_rad, true, u.ex[13].x > 0.5);
+  let mo = eval_material(p, n0, 0.0, h * 0.1, e_curv, ao_rad, true, u.ex[13].x > 0.5, true, 0.0);
   out_v4[idx * 4u] = vec4<f32>(p, mo.cur);
   out_v4[idx * 4u + 1u] = vec4<f32>(n0, mo.ao);
   out_v4[idx * 4u + 2u] = vec4<f32>(mo.alb, mo.rough);

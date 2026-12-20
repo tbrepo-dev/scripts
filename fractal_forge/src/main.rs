@@ -2,7 +2,9 @@
 
 mod app;
 mod compute;
+mod cpu;
 mod env;
+mod explore;
 mod gpu;
 mod matcap;
 mod mesh;
@@ -28,7 +30,8 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1680.0, 1000.0])
             .with_min_inner_size([1000.0, 640.0])
-            .with_title("Fractal Forge"),
+            .with_title("Fractal Forge")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("icon")),
         ..Default::default()
     };
     eframe::run_native("Fractal Forge", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
@@ -45,7 +48,7 @@ fn headless(args: &[String]) -> Result<(), String> {
     }))
     .map_err(|e| format!("{e}"))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| format!("{e}"))?;
-    eprintln!("adapter: {}", adapter.get_info().name);
+    eprintln!("adapter: {} ({:?})", adapter.get_info().name, adapter.get_info().backend);
 
     let sel = args.get(2).cloned().unwrap_or_else(|| "0".into());
     let presets: Vec<usize> = if sel == "all" { (0..scene::PRESETS.len()).collect() } else { vec![sel.parse().map_err(|_| "bad preset")?] };
@@ -126,7 +129,8 @@ fn headless(args: &[String]) -> Result<(), String> {
                 ms.ext = [v[3], v[4], v[5]];
             }
         }
-        let ctx = compute::ComputeCtx::new(&device, &queue);
+        let mut ctx = compute::ComputeCtx::new(&device, &queue);
+        ctx.gentle = std::env::var("FF_GENTLE").is_ok();
         let pr = mesh::Progress::new();
         if let Ok(png) = std::env::var("FF_PVPNG") {
             let mut s = ms.clone();
@@ -201,6 +205,13 @@ fn headless(args: &[String]) -> Result<(), String> {
             let v: Vec<f32> = c.split(',').filter_map(|s| s.trim().parse().ok()).collect();
             if v.len() >= 3 { sc.march.max_steps = v[0] as u32; sc.march.detail = v[1]; sc.march.step_mult = v[2]; }
         }
+        if let Ok(c) = std::env::var("FF_GI") {
+            // bounces[,sun softness in degrees]
+            let v: Vec<f32> = c.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            if !v.is_empty() { sc.shading.gi_bounces = v[0] as u32; }
+            if v.len() >= 2 { sc.shading.sun_soft = v[1]; }
+        }
+        if std::env::var("FF_NOSHADOW").is_ok() { sc.shading.shadows = false; }
         if let Ok(c) = std::env::var("FF_FORM") {
             // form_size[,colour detail]
             let v: Vec<f32> = c.split(',').filter_map(|s| s.trim().parse().ok()).collect();
@@ -346,13 +357,45 @@ fn headless(args: &[String]) -> Result<(), String> {
         if let Some(n) = std::env::var("FF_VAR").ok().and_then(|s| s.parse().ok()) {
             sc.variant = n;
         }
+        if let Some(hit) = std::env::var("FF_INSIDE").ok().and_then(|s| s.parse::<f32>().ok()) {
+            // 'go inside' from the current camera; the value is the distance to the surface ahead
+            let ctx = compute::ComputeCtx::new(&device, &queue);
+            let t0 = std::time::Instant::now();
+            match explore::find_room(&ctx, &sc, hit, mesh::default_bounds(sc.fractal).1 * sc.scale) {
+                Some(m) => {
+                    eprintln!("room at {:?} clearance {:.4} view {:.3} ({:.2}s)", m.pos, m.clearance, (m.look - m.pos).length(), t0.elapsed().as_secs_f32());
+                    sc.camera.look_at(m.pos.to_array(), m.look.to_array());
+                }
+                None => eprintln!("no room found ({:.2}s)", t0.elapsed().as_secs_f32()),
+            }
+        }
+        // FF_SCENE=file : render a saved scene instead.  FF_SAVE=file : write the scene (opens in the app with Ctrl+O)
+        if let Ok(f) = std::env::var("FF_SCENE") {
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            sc = serde_json::from_value(v.get("scene").cloned().unwrap_or(v)).map_err(|e| e.to_string())?;
+        }
+        if let Ok(f) = std::env::var("FF_SAVE") {
+            std::fs::write(f, serde_json::to_string_pretty(&sc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        }
         let envd = env::build_for(&sc.light, &mut None)?;
         r.set_env(&envd);
         if sc.material.kind == 1 {
             r.set_matcap(&matcap::generate(sc.material.matcap as usize));
         }
         let t0 = std::time::Instant::now();
-        for s in 0..spp {
+        // FF_CPU=noise threshold[,bounces[,threads[,max ray[,fill]]]] : render with the CPU path tracer
+        let cpu = std::env::var("FF_CPU").ok();
+        if let Some(c) = &cpu {
+            let v: Vec<f32> = c.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            let g = |i: usize, d: f32| v.get(i).copied().unwrap_or(d);
+            let set = cpu::Settings { samples: spp, noise: g(0, 0.0), bounces: g(1, 4.0) as u32, threads: g(2, 0.0) as usize, max_ray: g(3, 20.0), fill: g(4, 0.0), ..Default::default() };
+            let u = gpu::Uniforms::build(&sc, &envd.info, w, h, [0.0; 2], 0, 0.0);
+            let job = cpu::Job::new(&u, &envd, &matcap::generate(sc.material.matcap as usize), set);
+            let no = std::sync::atomic::AtomicBool::new(false);
+            let img = job.render(&cpu::Progress { cancel: &no, pass: &|_, _| {} }).ok_or("cancelled")?;
+            r.upload(&t, &img);
+        }
+        for s in 0..if cpu.is_some() { 0 } else { spp } {
             let jit = if s == 0 { [0.0, 0.0] } else { [app::halton(s, 2) - 0.5, app::halton(s, 3) - 0.5] };
             let u = gpu::Uniforms::build(&sc, &envd.info, w, h, jit, s, 0.0);
             // tile to stay well below the GPU watchdog
@@ -371,7 +414,19 @@ fn headless(args: &[String]) -> Result<(), String> {
         let u = gpu::Uniforms::build(&sc, &envd.info, w, h, [0.0; 2], 0, 0.0);
         r.tonemap(&t, &u);
         let px = r.read_ldr(&t);
+        if std::env::var("FF_MEAN").is_ok() {
+            let v = r.read_hdr(&t);
+            let m = |k: usize| v.iter().skip(k).step_by(4).sum::<f32>() / (v.len() / 4) as f32;
+            eprintln!("mean {:.4} {:.4} {:.4}", m(0), m(1), m(2));
+        }
         let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        if let Ok(pk) = std::env::var("FF_HDR") {
+            let peak: f32 = pk.parse().unwrap_or(5.0);
+            let v = r.render_hdr10(&t, &u, peak);
+            let hp = dir.join(format!("preset_{p:02}_hdr10.png"));
+            image::save_buffer(&hp, bytemuck::cast_slice(&v), w, h, image::ColorType::Rgb16).map_err(|e| e.to_string())?;
+            eprintln!("HDR10 -> {}", hp.display());
+        }
         let tag = std::env::var("FF_TAG").unwrap_or_default();
         let path = dir.join(format!("preset_{p:02}{tag}.png"));
         image::save_buffer(&path, &rgb, w, h, image::ColorType::Rgb8).map_err(|e| e.to_string())?;

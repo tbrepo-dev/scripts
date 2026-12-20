@@ -45,6 +45,8 @@ fn hash_uniforms(u: &Uniforms) -> u64 {
 enum ImgFmt {
     Png,
     Exr,
+    /// 16-bit PNG holding PQ-encoded Rec.2020 (HDR10) pixels
+    Hdr10,
 }
 
 struct RenderSettings {
@@ -57,6 +59,33 @@ struct RenderSettings {
     name: String,
     start: u32,
     end: u32,
+    /// HDR10 highlight headroom above paper white (1.0 = 203 nits); 5 is about 1000 nits
+    hdr_peak: f32,
+    /// ray trace final renders whatever the live view uses
+    trace: bool,
+    bounces: u32,
+    /// render on the processor with the Monte Carlo path tracer (cpu/)
+    cpu: bool,
+    /// a pixel is finished when its noise is below this
+    noise: f32,
+    fill: f32,
+    cores: usize,
+}
+
+enum CpuMsg {
+    Pass(Vec<[f32; 4]>, f32),
+    Done(Vec<[f32; 4]>),
+}
+/// one frame being rendered on the processor, on its own threads
+struct CpuFrame {
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    rx: Receiver<CpuMsg>,
+    frac: f32,
+}
+impl Drop for CpuFrame {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 struct RenderJob {
@@ -75,11 +104,15 @@ struct RenderJob {
     need_setup: bool,
     apply_anim: bool,
     fmt: ImgFmt,
+    hdr_peak: f32,
     dir: PathBuf,
     name: String,
     sequence: bool,
     started: Instant,
     last_file: String,
+    /// Some = this is a CPU render
+    cpu: Option<crate::cpu::Settings>,
+    cpu_frame: Option<CpuFrame>,
 }
 
 struct PreviewJob {
@@ -111,6 +144,18 @@ enum BoxHandle {
     Corner,
 }
 const BOX_AXES: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+
+const REST_TIP: &str = "Long renders and exports pause after every batch for as long as it took, so the GPU is about half free and runs cooler. The result is identical, but it takes up to twice as long";
+
+/// camera travel for one zoom tick; `hit` = distance to the surface ahead (<= 0: nothing there)
+fn dolly_step(hit: f32, coi: f32, amt: f32) -> f32 {
+    let base = match (hit > 0.0, amt > 0.0) {
+        (true, true) => hit,
+        (true, false) => hit.max(coi),
+        _ => coi,   // nothing ahead: steady steps, the orbit point moves with the camera
+    };
+    base.max(1e-6) * (1.0 - (-amt).exp())
+}
 
 fn project_pt(cam: &Camera, rect: egui::Rect, p: Vec3) -> Option<egui::Pos2> {
     let (r, u, f) = cam.basis();
@@ -176,6 +221,11 @@ pub struct App {
     pv_ghost: bool,
     pv_wire: bool,
     pv_mode: u8,
+    /// light view: screen work at low resolution while the export keeps its own
+    light_view: bool,
+    /// long jobs (mesh, final render) pause between batches so the GPU is about half free
+    gpu_rest: bool,
+    rest_until: Instant,
     pv_res: u32,
     pv_mesh: Option<Arc<mesh::Mesh>>,
     pv_job: Option<PreviewJob>,
@@ -198,12 +248,21 @@ pub struct App {
     style_name: String,
     pick_ndc: Option<[f32; 2]>,
     rsettings: RenderSettings,
+    /// where meshes are saved (file name without extension); every export asks and remembers the answer
+    mesh_dir: String,
+    mesh_name: String,
     msettings: MeshSettings,
     seq_start: u32,
     seq_end: u32,
     seq_ply: bool,
     job: Option<RenderJob>,
+    /// the CPU render in progress, shown in the viewport (its size goes with it)
+    job_tex: Option<egui::TextureId>,
+    matcap_px: Vec<u8>,
+    auto_render: Option<String>,
+    auto_quit: bool,
     mjob: Option<MeshJob>,
+    enc_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     status: String,
     scene_path: String,
     preset_sel: usize,
@@ -241,7 +300,7 @@ impl App {
             hdri_cache: None,
             sample_count: 0,
             last_hash: 0,
-            preview_scale: 0.6,
+            preview_scale: 1.0,   // native pixels: a smaller render stretched to the window looks soft
             max_preview_samples: 48,
             time: 0.0,
             playing: false,
@@ -257,6 +316,9 @@ impl App {
             pv_ghost: false,
             pv_wire: false,
             pv_mode: 0,
+            light_view: false,
+            gpu_rest: false,
+            rest_until: Instant::now(),
             pv_res: 160,
             pv_mesh: None,
             pv_job: None,
@@ -278,13 +340,20 @@ impl App {
             styles_path,
             style_name: String::new(),
             pick_ndc: None,
-            rsettings: RenderSettings { width: 1920, height: 1080, samples: 64, tile: 256, fmt: ImgFmt::Png, dir: docs, name: "fractal".into(), start: 0, end: 120 },
+            mesh_dir: docs.clone(),
+            mesh_name: "fractal".into(),
+            rsettings: RenderSettings { width: 1920, height: 1080, samples: 64, tile: 256, fmt: ImgFmt::Png, dir: docs, name: "fractal".into(), start: 0, end: 120, hdr_peak: 5.0, trace: false, bounces: 4, cpu: false, noise: 0.02, fill: 0.5, cores: crate::cpu::cores().saturating_sub(2).max(1) },
             msettings,
             seq_start: 0,
             seq_end: 48,
             seq_ply: true,
             job: None,
+            job_tex: None,
+            matcap_px: crate::matcap::generate(0),
+            auto_render: std::env::var("FF_GUI_RENDER").ok(),
+            auto_quit: false,
             mjob: None,
+            enc_rx: None,
             status: "Ready".into(),
             scene_path: String::new(),
             preset_sel: 0,
@@ -316,7 +385,10 @@ impl App {
             crate::matcap::load_file(&m.matcap_path)
         };
         match data {
-            Ok(d) => self.renderer.set_matcap(&d),
+            Ok(d) => {
+                self.renderer.set_matcap(&d);
+                self.matcap_px = d;
+            }
             Err(e) => self.status = format!("Matcap load failed: {e}"),
         }
         self.sample_count = 0;
@@ -369,7 +441,14 @@ impl App {
 
     fn render_preview(&mut self, w: u32, h: u32) {
         self.ensure_targets(w, h);
-        let u0 = Uniforms::build(&self.scene, &self.env_info, w, h, [0.0, 0.0], 0, 0.0);
+        let light_view = self.light_view;
+        // the light view never path traces, even when the scene will be rendered that way
+        let build = |s: &Scene, e: &EnvInfo, jit: [f32; 2], n: u32| {
+            let mut u = Uniforms::build(s, e, w, h, jit, n, 0.0);
+            if light_view { u.ex[7][3] = 0.0; }
+            u
+        };
+        let u0 = build(&self.scene, &self.env_info, [0.0, 0.0], 0);
         let hsh = hash_uniforms(&u0);
         if hsh != self.last_hash {
             self.last_hash = hsh;
@@ -418,14 +497,46 @@ impl App {
                 self.probe_hit = hit;
             }
         }
-        if self.sample_count < self.max_preview_samples {
+        if self.sample_count < self.preview_cap() {
             let n = self.sample_count;
             let jit = if n == 0 { [0.0, 0.0] } else { [halton(n, 2) - 0.5, halton(n, 3) - 0.5] };
-            let u = Uniforms::build(&self.scene, &self.env_info, w, h, jit, n, 0.0);
+            let u = build(&self.scene, &self.env_info, jit, n);
             let t = self.targets.as_ref().unwrap();
             self.renderer.draw(t, &u, n, None);
             self.renderer.tonemap(t, &u);
             self.sample_count += 1;
+        }
+    }
+
+    /// Move along the view. The step is a share of the distance to the surface really ahead, so the zoom keeps
+    /// going when the surface recedes and passes through openings; the orbit point follows along.
+    fn dolly(&mut self, amt: f32) {
+        let (_, _, f) = self.scene.camera.basis();
+        let pos = self.scene.camera.position();
+        let ahead = self.probe_hit > 0.0;
+        let step = dolly_step(self.probe_hit, self.coi, amt);
+        self.scene.camera.pos = (pos + f * step).to_array();
+        if ahead {
+            self.probe_hit = (self.probe_hit - step).max(1e-7);
+            self.coi = self.probe_hit;
+        }
+    }
+
+    /// Jump through the wall ahead into the nearest good room behind it
+    fn go_inside(&mut self) {
+        let size = mesh::default_bounds(self.scene.fractal).1 * self.scene.scale.max(1e-4);
+        let hit = if self.probe_hit > 0.0 { self.probe_hit } else { self.coi };
+        match crate::explore::find_room(&self.probe, &self.scene, hit, size) {
+            Some(m) => {
+                self.scene.camera.look_at(m.pos.to_array(), m.look.to_array());
+                self.coi = self.scene.camera.focus;
+                self.selected = None;
+                self.probe_hit = -1.0;
+                self.probe_de = m.clearance;
+                self.playing = false;
+                self.status = "Inside. G again = next room ahead, right mouse + WASD to fly, '.' = back to the start".into();
+            }
+            None => self.status = "No open room behind this spot: it is solid here. Aim somewhere else and press G again".into(),
         }
     }
 
@@ -462,9 +573,7 @@ impl App {
         } else if alt && rmb {
             // Maya dolly: drag right = in
             let amt = d.x - d.y;
-            let nc = (coi * (-amt * 0.006).exp()).max(1e-7);
-            self.scene.camera.pos = (pivot - f * nc).to_array();
-            self.coi = nc;
+            self.dolly(amt * 0.006);
             moved = true;
         } else if shift && rmb {
             // rotate the environment light: horizontal drag spins sky + sun together
@@ -488,12 +597,7 @@ impl App {
                     // while looking around, the wheel sets fly speed
                     self.fly_mult = (self.fly_mult * (1.0 + sc * 0.002)).clamp(0.02, 20.0);
                 } else {
-                    // wheel dolly toward the centre of interest
-                    let (_, _, f) = self.scene.camera.basis();
-                    let piv = self.scene.camera.position() + f * self.coi;
-                    let nc = (self.coi * (-sc * 0.0015).exp()).max(1e-7);
-                    self.scene.camera.pos = (piv - f * nc).to_array();
-                    self.coi = nc;
+                    self.dolly(sc * 0.0015);
                     moved = true;
                 }
             }
@@ -555,6 +659,10 @@ impl App {
             if ctx.input(|i| i.key_pressed(egui::Key::CloseBracket)) {
                 self.box_scale(1.15);
             }
+            if mods_free && ctx.input(|i| i.key_pressed(egui::Key::G)) {
+                self.go_inside();
+                moved = true;
+            }
             if ctx.input(|i| i.key_pressed(egui::Key::Period)) {
                 self.go_home();
                 moved = true;
@@ -580,7 +688,8 @@ impl App {
             });
             if d != Vec3::ZERO {
                 // distance-adaptive speed: slow near surfaces, fast in open space
-                let de = self.probe_de.abs().clamp(1e-6, 20.0);
+                // (the estimate reads far too short around fine detail, so the view ahead sets a minimum)
+                let de = self.probe_de.abs().max(self.probe_hit * 0.08).clamp(1e-6, 20.0);
                 let s = de * self.fly_mult * boost * dt * 1.5;
                 d = d.normalize() * s;
                 self.scene.camera.move_local(d);
@@ -1199,10 +1308,15 @@ impl App {
             self.status = format!("Cannot create output folder: {e}");
             return;
         }
+        let cpu = rs.cpu.then(|| crate::cpu::Settings { samples: rs.samples.max(1), noise: rs.noise, fill: rs.fill, bounces: rs.bounces, threads: rs.cores, ..Default::default() });
         let targets = self.renderer.make_targets(w, h);
+        let mut base = self.scene.clone();
+        if rs.trace && !rs.cpu {
+            base.shading.gi_bounces = rs.bounces.clamp(1, 6);
+        }
         self.job = Some(RenderJob {
-            base: self.scene.clone(),
-            scene_f: self.scene.clone(),
+            scene_f: base.clone(),
+            base,
             env: self.env_info.clone(),
             targets,
             w,
@@ -1216,11 +1330,14 @@ impl App {
             need_setup: true,
             apply_anim: sequence,
             fmt: rs.fmt,
+            hdr_peak: rs.hdr_peak,
             dir,
             name: rs.name.clone(),
             sequence,
             started: Instant::now(),
             last_file: String::new(),
+            cpu,
+            cpu_frame: None,
         });
         self.playing = false;
     }
@@ -1239,8 +1356,32 @@ impl App {
                 Ok(d) => {
                     self.renderer.set_env(&d);
                     job.env = d.info.clone();
+                    if let Some(mut set) = job.cpu {
+                        set.frame = job.frame_i as u32;
+                        let u = Uniforms::build(&job.scene_f, &job.env, job.w, job.h, [0.0; 2], 0, 0.0);
+                        let matcap = self.matcap_px.clone();
+                        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let (stop, (tx, rx)) = (cancel.clone(), channel());
+                        std::thread::spawn(move || {
+                            let j = crate::cpu::Job::new(&u, &d, &matcap, set);
+                            drop(d);
+                            let pass = tx.clone();
+                            let img = j.render(&crate::cpu::Progress { cancel: &stop, pass: &|p, f| { let _ = pass.send(CpuMsg::Pass(p, f)); } });
+                            if let Some(i) = img {
+                                let _ = tx.send(CpuMsg::Done(i));
+                            }
+                        });
+                        job.cpu_frame = Some(CpuFrame { cancel, rx, frac: 0.0 });
+                    }
                 }
-                Err(e) => self.status = format!("Environment error: {e}"),
+                Err(e) => {
+                    self.status = format!("Environment error: {e}");
+                    if job.cpu.is_some() {
+                        self.hdri_cache = cache;
+                        self.job = None;
+                        return;
+                    }
+                }
             }
             self.hdri_cache = cache;
             job.tile_i = 0;
@@ -1248,7 +1389,46 @@ impl App {
             job.need_setup = false;
         }
         let mut finished_all = false;
-        while t0.elapsed() < Duration::from_millis(70) {
+        if let Some(f) = &mut job.cpu_frame {
+            let (mut img, mut done, mut dead) = (None, false, false);
+            loop {
+                match f.rx.try_recv() {
+                    Ok(CpuMsg::Pass(p, k)) => {
+                        img = Some(p);
+                        f.frac = k;
+                    }
+                    Ok(CpuMsg::Done(p)) => {
+                        img = Some(p);
+                        done = true;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(_) => {
+                        dead = true;
+                        break;
+                    }
+                }
+            }
+            if let Some(p) = img {
+                self.renderer.upload(&job.targets, &p);
+                let u = Uniforms::build(&job.scene_f, &job.env, job.w, job.h, [0.0; 2], 0, 0.0);
+                self.renderer.tonemap(&job.targets, &u);
+                if self.job_tex.is_none() {
+                    self.job_tex = Some(self.rs.renderer.write().register_native_texture(&self.rs.device, &job.targets.display_view, wgpu::FilterMode::Linear));
+                }
+            }
+            if dead && !done {
+                self.status = "The CPU render stopped unexpectedly".into();
+                self.job = None;
+                return;
+            }
+            if !done {
+                return;
+            }
+            job.cpu_frame = None;
+            job.tile_i = job.tiles.len(); // the picture is complete: save it below
+        }
+        while t0.elapsed() < Duration::from_millis(70) || job.tile_i >= job.tiles.len() {
             if job.tile_i >= job.tiles.len() {
                 // frame complete -> tone map + save
                 let u = Uniforms::build(&job.scene_f, &job.env, job.w, job.h, [0.0; 2], 0, 0.0);
@@ -1258,7 +1438,7 @@ impl App {
                 } else {
                     job.name.clone()
                 };
-                let res = save_frame(&self.renderer, job, &fname, job.scene_f.light.transparent_bg);
+                let res = save_frame(&self.renderer, job, &fname, job.scene_f.light.transparent_bg, &u);
                 match res {
                     Ok(p) => job.last_file = p,
                     Err(e) => {
@@ -1299,8 +1479,35 @@ impl App {
         }
     }
 
+    /// Ask where to save the mesh, remember it, then export. Cancelling the dialog cancels the export.
+    fn ask_mesh(&mut self, sequence: bool) {
+        let fmt = if sequence && self.seq_ply { MeshFormat::Ply } else { self.msettings.format };
+        let (label, ext) = match fmt {
+            MeshFormat::Ply => ("PLY mesh", "ply"),
+            MeshFormat::Glb => ("GLB mesh", "glb"),
+            _ => ("OBJ mesh", "obj"),
+        };
+        let title = if sequence { "Save mesh sequence (a frame number is added to the name)" } else { "Save mesh" };
+        // the default folder may not exist yet, and the dialog ignores a missing one
+        let _ = std::fs::create_dir_all(&self.mesh_dir);
+        let Some(p) = rfd::FileDialog::new().set_title(title).add_filter(label, &[ext]).set_directory(&self.mesh_dir).set_file_name(format!("{}.{ext}", self.mesh_name)).save_file() else {
+            self.status = "Mesh export cancelled".into();
+            return;
+        };
+        let (Some(dir), Some(file)) = (p.parent(), p.file_name()) else { return };
+        let file = file.to_string_lossy().to_string();
+        // drop only a mesh extension: a dot inside the name ("cave.v2") belongs to the name
+        let stem = match file.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() && ["obj", "glb", "ply"].contains(&e.to_lowercase().as_str()) => s.to_string(),
+            _ => file,
+        };
+        self.mesh_dir = dir.display().to_string();
+        self.mesh_name = stem;
+        self.start_mesh(sequence);
+    }
+
     fn start_mesh(&mut self, sequence: bool) {
-        let dir = PathBuf::from(&self.rsettings.dir);
+        let dir = PathBuf::from(&self.mesh_dir);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.status = format!("Cannot create output folder: {e}");
             return;
@@ -1312,10 +1519,12 @@ impl App {
         let settings = self.msettings.clone();
         let device = self.rs.device.clone();
         let queue = self.rs.queue.clone();
-        let name = self.rsettings.name.clone();
+        let name = self.mesh_name.clone();
         let (f0, f1, ply) = (self.seq_start, self.seq_end.max(self.seq_start), self.seq_ply);
+        let gentle = self.gpu_rest;
         std::thread::spawn(move || {
-            let ctx = ComputeCtx::new(&device, &queue);
+            let mut ctx = ComputeCtx::new(&device, &queue);
+            ctx.gentle = gentle;
             let envi = EnvInfo::default();
             let res = (|| -> Result<String, String> {
                 if !sequence {
@@ -1352,9 +1561,14 @@ impl App {
         self.mjob = Some(MeshJob { progress, rx, started: Instant::now() });
     }
 
+    /// resolution of the surface preview (the export always uses msettings.resolution)
+    fn preview_res(&self) -> u32 {
+        if self.light_view { self.pv_res.min(self.msettings.resolution) } else { self.msettings.resolution }
+    }
+
     fn box_key(&self) -> Vec<f32> {
         let m = &self.msettings;
-        vec![m.center[0], m.center[1], m.center[2], m.ext[0], m.ext[1], m.ext[2], m.resolution as f32, m.iso]
+        vec![m.center[0], m.center[1], m.center[2], m.ext[0], m.ext[1], m.ext[2], self.preview_res() as f32, m.iso]
     }
 
     fn start_preview(&mut self) {
@@ -1367,11 +1581,14 @@ impl App {
         let scene = self.scene.clone();
         let mut s = self.msettings.clone();
         s.bake = false;
+        s.resolution = self.preview_res();
+        let gentle = self.gpu_rest;
         s.half = s.ext[0].max(s.ext[1]).max(s.ext[2]).max(1e-6);
         let (device, queue) = (self.rs.device.clone(), self.rs.queue.clone());
         self.pv_box_key = self.box_key();
         std::thread::spawn(move || {
-            let ctx = ComputeCtx::new(&device, &queue);
+            let mut ctx = ComputeCtx::new(&device, &queue);
+            ctx.gentle = gentle;
             let _ = tx.send(mesh::extract(&ctx, &scene, &EnvInfo::default(), &s, &pr));
         });
         self.pv_job = Some(PreviewJob { progress, rx, started: Instant::now() });
@@ -1416,6 +1633,53 @@ impl App {
         }
     }
 
+    fn poll_encode(&mut self) {
+        if let Some(rx) = &self.enc_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.status = match res {
+                    Ok(s) => format!("HDR10 video written: {s}"),
+                    Err(e) => format!("HDR10 encode failed: {e}"),
+                };
+                self.enc_rx = None;
+            }
+        }
+    }
+
+    /// Encode the HDR10 PNG frames in the render folder into a 10-bit HEVC (HDR10) mp4 with ffmpeg.
+    fn start_encode(&mut self, sequence: bool) {
+        let rs = &self.rsettings;
+        let dir = PathBuf::from(&rs.dir);
+        let fps = self.scene.anim.fps.max(1);
+        let out = dir.join(format!("{}_hdr10.mp4", rs.name));
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.arg("-hide_banner").args(["-loglevel", "error", "-y"]);
+        if sequence {
+            cmd.args(["-framerate", &fps.to_string(), "-start_number", &rs.start.to_string(), "-i"]);
+            cmd.arg(dir.join(format!("{}_%04d.png", rs.name)));
+        } else {
+            // a single frame: hold it for 5 seconds so it plays as a video
+            cmd.args(["-loop", "1", "-t", "5", "-framerate", &fps.to_string(), "-i"]);
+            cmd.arg(dir.join(format!("{}.png", rs.name)));
+        }
+        cmd.args(["-vf", "scale=out_color_matrix=bt2020nc:out_range=tv,format=yuv420p10le"]);
+        cmd.args(["-c:v", "libx265", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"]);
+        cmd.args(["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"]);
+        let peak_nits = (rs.hdr_peak * 203.0).round() as i32;
+        cmd.args(["-x265-params", &format!("hdr10=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll={peak_nits},400")]);
+        cmd.arg(&out);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.enc_rx = Some(rx);
+        self.status = "Encoding HDR10 video with ffmpeg...".into();
+        std::thread::spawn(move || {
+            let res = match cmd.output() {
+                Ok(o) if o.status.success() => Ok(out.display().to_string()),
+                Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("ffmpeg failed").to_string()),
+                Err(e) => Err(format!("could not run ffmpeg ({e}); install it and make sure it is on PATH")),
+            };
+            let _ = tx.send(res);
+        });
+    }
+
     fn poll_mesh(&mut self) {
         if let Some(j) = &self.mjob {
             if let Ok(res) = j.rx.try_recv() {
@@ -1430,8 +1694,14 @@ impl App {
     }
 }
 
-fn save_frame(r: &Renderer, job: &RenderJob, name: &str, transparent: bool) -> Result<String, String> {
+fn save_frame(r: &Renderer, job: &RenderJob, name: &str, transparent: bool, u: &Uniforms) -> Result<String, String> {
     match job.fmt {
+        ImgFmt::Hdr10 => {
+            let v = r.render_hdr10(&job.targets, u, job.hdr_peak);
+            let path = job.dir.join(format!("{name}.png"));
+            image::save_buffer(&path, bytemuck::cast_slice(&v), job.w, job.h, image::ColorType::Rgb16).map_err(|e| e.to_string())?;
+            Ok(path.display().to_string())
+        }
         ImgFmt::Png => {
             let data = r.read_ldr(&job.targets);
             let path = job.dir.join(format!("{name}.png"));
@@ -1485,6 +1755,7 @@ impl eframe::App for App {
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0005, 0.1);
         self.fps_smooth = self.fps_smooth * 0.9 + (1.0 / dt) * 0.1;
         self.poll_mesh();
+        self.poll_encode();
         self.poll_preview();
         if self.pv_job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -1502,9 +1773,37 @@ impl eframe::App for App {
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::O)) {
             self.open_scene();
         }
+        // FF_GUI_RENDER=folder : testing. Render three small CPU frames through the window's own code, then quit
+        if let Some(dir) = self.auto_render.take() {
+            let r = &mut self.rsettings;
+            (r.cpu, r.width, r.height, r.samples, r.start, r.end) = (true, 480, 270, 48, 0, 2);
+            (r.dir, r.name) = (dir, "auto".into());
+            self.start_render(true);
+            self.auto_quit = true;
+        }
+        if self.auto_quit && self.job.is_none() {
+            eprintln!("{}", self.status);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if self.job.is_some() {
-            self.step_job();
-            ctx.request_repaint();
+            let now = Instant::now();
+            if now >= self.rest_until {
+                self.step_job();
+                if self.job.as_ref().is_some_and(|j| j.cpu.is_some()) {
+                    self.rest_until = now + Duration::from_millis(100); // the work is done elsewhere: just look in now and then
+                } else if self.gpu_rest {
+                    self.rest_until = Instant::now() + now.elapsed().min(Duration::from_millis(500));
+                }
+                ctx.request_repaint_after(self.rest_until.saturating_duration_since(Instant::now()));
+            } else {
+                ctx.request_repaint_after(self.rest_until - now);
+            }
+        }
+
+        if self.job.is_none() {
+            if let Some(id) = self.job_tex.take() {
+                self.rs.renderer.write().free_texture(&id);
+            }
         }
 
         // ---- header --------------------------------------------------------
@@ -1537,8 +1836,9 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(6.0)).show(ui, |ui| {
             let avail = ui.available_size();
             let ppp = ui.ctx().pixels_per_point();
-            let w = ((avail.x * ppp * self.preview_scale).round() as u32).clamp(64, 4096);
-            let h = ((avail.y * ppp * self.preview_scale).round() as u32).clamp(64, 4096);
+            let view_scale = if self.light_view { self.preview_scale.min(0.5) } else { self.preview_scale };
+            let w = ((avail.x * ppp * view_scale).round() as u32).clamp(64, 4096);
+            let h = ((avail.y * ppp * view_scale).round() as u32).clamp(64, 4096);
             let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
             self.viewport_rect = rect;
             if resp.clicked() || resp.drag_started() {
@@ -1588,7 +1888,15 @@ impl eframe::App for App {
                 // keep the render's aspect ratio inside the panel
                 ui.painter().image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             }
-            if self.pv_on && self.pv_mesh.is_some() {
+            let cpu_pic = self.job.as_ref().and_then(|j| self.job_tex.map(|id| (id, j.w as f32, j.h as f32)));
+            if let Some((id, jw, jh)) = cpu_pic {
+                // the CPU render as it clears up
+                ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+                let k = (rect.width() / jw).min(rect.height() / jh);
+                let r = egui::Rect::from_center_size(rect.center(), egui::vec2(jw * k, jh * k));
+                ui.painter().image(id, r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            if self.pv_on && self.pv_mesh.is_some() && cpu_pic.is_none() {
                 self.draw_preview(ui, rect);
             }
             if let Some(sp) = self.selected {
@@ -1614,12 +1922,14 @@ impl eframe::App for App {
                     }
                 }
             }
-            if self.box_on {
+            if self.box_on && cpu_pic.is_none() {
                 self.draw_box(&ui.painter().with_clip_rect(rect), rect);
             }
-            self.draw_lights(&ui.painter().with_clip_rect(rect), rect);
+            if cpu_pic.is_none() {
+                self.draw_lights(&ui.painter().with_clip_rect(rect), rect);
+            }
             theme::brackets(ui.painter(), rect.shrink(2.0), 22.0, theme::CYAN);
-            if self.show_hud {
+            if self.show_hud && cpu_pic.is_none() {
                 let c = &self.scene.camera;
                 let txt = format!(
                     "{:.0} fps  |  {}x{}  |  spl {}/{}\ncam {:+.4} {:+.4} {:+.4}\nDE {:.2e}   hit {}\nspeed x{:.2}   pivot {:.3e}",
@@ -1627,7 +1937,7 @@ impl eframe::App for App {
                     w,
                     h,
                     self.sample_count,
-                    self.max_preview_samples,
+                    self.preview_cap(),
                     c.pos[0],
                     c.pos[1],
                     c.pos[2],
@@ -1640,26 +1950,30 @@ impl eframe::App for App {
                 ui.painter().text(
                     rect.left_bottom() + egui::vec2(14.0, -10.0),
                     egui::Align2::LEFT_BOTTOM,
-                    "RMB look | WASD move | Q/E down/up | Z/C roll | Shift fast | Ctrl slow | wheel speed | click = focus",
+                    "RMB look | WASD move | Q/E down/up | Z/C roll | Shift fast | Ctrl slow | wheel speed | click = focus | F = orbit it | G = go inside",
                     egui::FontId::monospace(10.0),
                     Color32::from_rgba_unmultiplied(98, 140, 154, 220),
                 );
             }
             if let Some(j) = &self.job {
                 let total = (j.tiles.len() as u32 * j.samples) as f32;
-                let f = (j.tile_i as f32 * j.samples as f32 + j.samp_i as f32) / total.max(1.0);
+                let f = match &j.cpu_frame {
+                    Some(c) => c.frac,
+                    None => (j.tile_i as f32 * j.samples as f32 + j.samp_i as f32) / total.max(1.0),
+                };
                 let overall = (j.frame_i as f32 + f) / j.frames.len() as f32;
-                let bar = egui::Rect::from_center_size(rect.center(), egui::vec2(420.0, 46.0));
+                let at = if cpu_pic.is_some() { rect.center_bottom() - egui::vec2(0.0, 40.0) } else { rect.center() };
+                let bar = egui::Rect::from_center_size(at, egui::vec2(420.0, 46.0));
                 ui.painter().rect_filled(bar, 2.0, Color32::from_rgba_unmultiplied(3, 6, 10, 235));
                 ui.painter().rect_stroke(bar, 2.0, Stroke::new(1.0, theme::CYAN), egui::StrokeKind::Inside);
-                ui.painter().text(bar.left_top() + egui::vec2(10.0, 6.0), egui::Align2::LEFT_TOP, format!("RENDERING  frame {}/{}   {:.0}%", j.frame_i + 1, j.frames.len(), overall * 100.0), egui::FontId::monospace(12.0), theme::CYAN);
+                ui.painter().text(bar.left_top() + egui::vec2(10.0, 6.0), egui::Align2::LEFT_TOP, format!("RENDERING{}  frame {}/{}   {:.0}%   {:.0} s", if j.cpu.is_some() { " ON CPU" } else { "" }, j.frame_i + 1, j.frames.len(), overall * 100.0, j.started.elapsed().as_secs_f32()), egui::FontId::monospace(12.0), theme::CYAN);
                 let pb = egui::Rect::from_min_size(bar.left_top() + egui::vec2(10.0, 28.0), egui::vec2(400.0 * overall.clamp(0.0, 1.0), 8.0));
                 ui.painter().rect_filled(pb, 0.0, theme::ORANGE);
             }
         });
 
         if self.job.is_none() {
-            ctx.request_repaint_after(Duration::from_millis(if self.sample_count < self.max_preview_samples || self.playing { 0 } else { 100 }));
+            ctx.request_repaint_after(Duration::from_millis(if self.sample_count < self.preview_cap() || self.playing { 0 } else { 100 }));
         }
         if self.mjob.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -1756,6 +2070,15 @@ impl App {
     }
 
     /// stage-chain editor for the Hybrid Chain fractal
+    /// path tracing is noisier, so the viewport keeps accumulating four times as long
+    fn preview_cap(&self) -> u32 {
+        if self.light_view {
+            // one pass while a mesh is being built: the GPU has enough to do
+            return if self.mjob.is_some() || self.pv_job.is_some() { 1 } else { self.max_preview_samples.min(8) };
+        }
+        if self.scene.shading.gi_bounces > 0 { self.max_preview_samples * 4 } else { self.max_preview_samples }
+    }
+
     fn hybrid_ui(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.label(RichText::new("stage chain (runs top to bottom every iteration, then scale + add)").color(theme::TEXT_DIM).size(10.5));
@@ -1859,6 +2182,18 @@ impl App {
                 }
             });
             let mut style = None;
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("[ RESET LOOK ]").color(theme::CYAN)).on_hover_text("Plain clay surface with no glow, grade or path tracing: easy to see while you find a view. Keeps the shape, the camera and lights you dropped yourself").clicked() {
+                    style = Some(STYLE_CLEAN);
+                    self.status = "Look reset".into();
+                }
+                if ui.button(RichText::new("[ RESET VIEW ]").color(theme::CYAN)).on_hover_text("Back to the starting camera for this shape (key: . )").clicked() {
+                    self.go_home();
+                }
+            });
+            if ui.button(RichText::new("[ GO INSIDE ]").color(theme::ORANGE)).on_hover_text("Finds an enclosed room behind the surface in the middle of the view and puts the camera in it (key: G). Press again for the next one").clicked() {
+                self.go_inside();
+            }
             let mut user_pick: Option<usize> = None;
             let mut user_del: Option<usize> = None;
             egui::ComboBox::from_label("style").selected_text("apply a full look...").width(190.0).show_ui(ui, |ui| {
@@ -1883,12 +2218,14 @@ impl App {
                 }
             })
             .response
-            .on_hover_text("Material, colour, cavity tint, haze and grade in one click (keeps the shape, camera, lights and sky)");
+            .on_hover_text("Material, colour, cavity tint, haze and grade in one click . Also sets the sky, sun and its own lights, so a look is always the same whatever was on before. Keeps the shape, the camera and lights you dropped yourself");
             if let Some(i) = style {
                 self.scene.apply_style(i);
+                self.sel_light = None;
             }
             if let Some(i) = user_pick {
                 self.user_styles[i].apply(&mut self.scene);
+                self.sel_light = None;
                 self.style_name = self.user_styles[i].name.clone();
                 self.status = format!("Applied style '{}'", self.style_name);
             }
@@ -1906,7 +2243,7 @@ impl App {
                 let label = if exists { "update style" } else { "save as style" };
                 if ui
                     .add_enabled(!name.is_empty(), egui::Button::new(label))
-                    .on_hover_text("Save the current material, colour, AO, fog and grade as a reusable style (same name = overwrite)")
+                    .on_hover_text("Save the current material, colour, AO, fog, sky, sun and grade as a reusable style (same name = overwrite)")
                     .clicked()
                 {
                     let st = UserStyle::from_scene(&name, &self.scene);
@@ -2178,6 +2515,15 @@ impl App {
             ui.checkbox(&mut s.ao_bounce, "multi-bounce AO").on_hover_text("Cavities keep the surface colour (light bouncing around inside them) instead of going grey");
             ui.add(egui::Slider::new(&mut s.form_px, 1.0..=12.0).text("de-crumple (px)")).on_hover_text("Lighting ignores surface wrinkles smaller than this many pixels: removes the 'crumpled paper' look while every visible form stays sharp. 1 = off, 2-4 typical. Measured in pixels, so a large final render keeps more detail. Needs a few samples to settle");
             ui.separator();
+            let mut gi = s.gi_bounces > 0;
+            if ui.checkbox(&mut gi, "path traced lighting (GI)").on_hover_text("Real bounced light, sky light and soft shadows. Replaces the AO estimate (and its seams on Kleinian spheres). Slower, and needs more samples to clean up: use 256+ for final renders. Standard material only; subsurface scattering is not traced").changed() {
+                s.gi_bounces = if gi { 3 } else { 0 };
+            }
+            if gi {
+                ui.add(egui::Slider::new(&mut s.gi_bounces, 1..=6).text("light bounces"));
+                ui.add(egui::Slider::new(&mut s.sun_soft, 0.0..=15.0).text("sun softness (deg)"));
+            }
+            ui.separator();
             ui.checkbox(&mut s.shadows, "soft shadows");
             if s.shadows {
                 sl(ui, &mut s.shadow_strength, 0.0, 1.0, "shadow strength");
@@ -2282,6 +2628,7 @@ impl App {
             sl(ui, &mut s.fog_scatter, 0.0, 6.0, "sun in-scatter");
             ui.checkbox(&mut s.fog_sky, "fog also covers the sky");
             if s.fog_use_sky {
+                sl(ui, &mut s.refl_soft, 0.0, 1.0, "reflection softness").on_hover_text("Blurs the reflected sky/ground on glossy non-metal surfaces so a hard horizon line never cuts across a smooth sphere. 0 = off, 0.4-0.6 typical");
                 sl(ui, &mut s.fog_blur, 0.0, 10.0, "sky blur in haze").on_hover_text("How soft the sky colour in the haze is. High = smooth gradient with no horizon line showing through holes");
             }
             ui.label(RichText::new("depth = distance along the camera's forward axis").color(theme::TEXT_DIM).size(10.0));
@@ -2434,9 +2781,16 @@ impl App {
 
         // ------------------------------------------------------ cinematic post
         theme::section(ui, "Cinematic post", false, |ui| {
-            if ui.button(RichText::new("[ ONE-CLICK CINEMATIC SETUP ]").color(theme::ORANGE)).on_hover_text("dark stage sky + depth fog + key & fill lights + graded look. Everything stays editable.").clicked() {
+            if self.scene.before_cinematic.is_some() {
+                if ui.button(RichText::new("[ TURN OFF CINEMATIC SETUP ]").color(theme::CYAN)).on_hover_text("Puts back the sky, fog, grade and lights you had before. Lights you dropped yourself stay").clicked() {
+                    self.scene.cinematic_off();
+                    self.sel_light = None;
+                    self.status = "Cinematic setup off: your previous sky, fog, grade and lights are back".into();
+                }
+            } else if ui.button(RichText::new("[ ONE-CLICK CINEMATIC SETUP ]").color(theme::ORANGE)).on_hover_text("dark stage sky + depth fog + key & fill lights + graded look. Everything stays editable, and the same button turns it off again.").clicked() {
                 let dist = self.coi.max(1e-5);
-                self.scene.apply_cinematic(dist);
+                self.scene.cinematic_on(dist);
+                self.sel_light = None;
                 self.status = "Cinematic setup applied: drag the L1/L2 markers to relight, tweak fog and the grade below.".into();
             }
             let mut look: Option<usize> = None;
@@ -2552,7 +2906,7 @@ impl App {
         }
 
         // ------------------------------------------------------ render
-        theme::section(ui, "Render image / sequence", false, |ui| {
+        theme::section(ui, "Render image / sequence", self.auto_quit, |ui| {
             let r = &mut self.rsettings;
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut r.width).range(64..=16384).speed(8));
@@ -2567,18 +2921,39 @@ impl App {
                     }
                 });
             });
+            ui.horizontal(|ui| {
+                ui.label("render with");
+                ui.checkbox(&mut r.cpu, "CPU (path tracer)").on_hover_text("Renders on the processor with a Monte Carlo path tracer: real bounced light, soft shadows, reflections, ray traced glass and light inside waxy materials, in double precision. Slower than the GPU, but cleaner deep zooms, and the graphics card stays free. Untick to render on the GPU");
+            });
             let mut s = r.samples as f32;
-            if ui.add(egui::Slider::new(&mut s, 1.0..=1024.0).logarithmic(true).text("AA samples").integer()).changed() {
+            let lbl = if r.cpu { "max samples" } else { "AA samples" };
+            if ui.add(egui::Slider::new(&mut s, 1.0..=4096.0).logarithmic(true).text(lbl).integer()).changed() {
                 r.samples = s as u32;
             }
-            let mut t = r.tile as f32;
-            if ui.add(egui::Slider::new(&mut t, 64.0..=1024.0).text("tile size").integer()).changed() {
-                r.tile = t as u32;
+            if r.cpu {
+                ui.add(egui::Slider::new(&mut r.noise, 0.0..=0.1).text("noise limit").fixed_decimals(3)).on_hover_text("Each part of the picture stops once it is this clean, so the time goes where the noise is. 0.05 = quick test, 0.02 = good, 0.01 = very clean. 0 = always use every sample");
+                ui.add(egui::Slider::new(&mut r.bounces, 0..=12).text("light bounces"));
+                ui.add(egui::Slider::new(&mut r.fill, 0.0..=2.0).text("fill light")).on_hover_text("Soft light for closed rooms inside the fractal that no sun or sky can reach. 1 = about as bright as the normal view, 0 = strictly real: sealed caves come out black. Dropped lights (LIGHTS section) work there too");
+                ui.add(egui::Slider::new(&mut r.cores, 1..=crate::cpu::cores()).text("CPU threads")).on_hover_text("Leave one or two free to keep the computer responsive");
+            } else {
+                ui.checkbox(&mut r.trace, "ray trace the final render").on_hover_text("Real bounced light and soft shadows in the saved frames, while the view you work in stays fast. Much slower than the normal render and needs more samples: try 64 for a test, 256+ for a clean result. The first use has to prepare the ray tracer, which can freeze the window for a few minutes. Standard material only (not glass or matcap)");
+                if r.trace {
+                    ui.add(egui::Slider::new(&mut r.bounces, 1..=6).text("light bounces"));
+                }
+                ui.checkbox(&mut self.gpu_rest, "go easy on the GPU (slower)").on_hover_text(REST_TIP);
+                let mut t = r.tile as f32;
+                if ui.add(egui::Slider::new(&mut t, 64.0..=1024.0).text("tile size").integer()).changed() {
+                    r.tile = t as u32;
+                }
             }
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut r.fmt, ImgFmt::Png, "PNG 8-bit");
                 ui.selectable_value(&mut r.fmt, ImgFmt::Exr, "EXR 32-bit linear");
+                ui.selectable_value(&mut r.fmt, ImgFmt::Hdr10, "HDR10 16-bit").on_hover_text("PQ-encoded Rec.2020 frames for HDR video: bloom and grade are kept and highlights extend above paper white. Looks washed out in a normal image viewer; it is meant for the HDR10 video encode below");
             });
+            if r.fmt == ImgFmt::Hdr10 {
+                ui.add(egui::Slider::new(&mut r.hdr_peak, 1.5..=10.0).text("HDR peak (x white)")).on_hover_text("Highlight headroom above paper white (203 nits). 5 = about 1000 nits, 10 = about 2000 nits");
+            }
             ui.horizontal(|ui| {
                 ui.label("folder");
                 ui.text_edit_singleline(&mut r.dir);
@@ -2621,6 +2996,17 @@ impl App {
                 self.start_render(true);
             }
             ui.label(RichText::new("Sequences evaluate the camera + parameter keys per frame.").color(theme::TEXT_DIM).size(10.5));
+            if self.rsettings.fmt == ImgFmt::Hdr10 {
+                ui.horizontal(|ui| {
+                    let idle = self.enc_rx.is_none();
+                    if ui.add_enabled(idle, egui::Button::new(RichText::new("[ ENCODE HDR10 VIDEO: SEQUENCE ]").color(theme::CYAN))).on_hover_text("Needs ffmpeg on PATH. Encodes the frames in the folder (name_0000.png...) to a 10-bit HEVC HDR10 .mp4").clicked() {
+                        self.start_encode(true);
+                    }
+                    if ui.add_enabled(idle, egui::Button::new(RichText::new("[ STILL ]").color(theme::CYAN))).on_hover_text("Turns the single HDR10 frame (name.png) into a 5 second HDR10 clip").clicked() {
+                        self.start_encode(false);
+                    }
+                });
+            }
         });
 
         // ------------------------------------------------------ mesh
@@ -2651,14 +3037,19 @@ impl App {
                     ui.checkbox(&mut self.pv_wire, "wireframe");
                     ui.checkbox(&mut self.pv_ghost, "over live render");
                 });
-                let stale = self.pv_box_key != vec![m.center[0], m.center[1], m.center[2], m.ext[0], m.ext[1], m.ext[2], m.resolution as f32, m.iso];
+                let pr = if self.light_view { self.pv_res.min(m.resolution) } else { m.resolution };
+                let stale = self.pv_box_key != vec![m.center[0], m.center[1], m.center[2], m.ext[0], m.ext[1], m.ext[2], pr as f32, m.iso];
                 let note = if stale { format!("{}  - box or resolution changed, rebuild", self.pv_info) } else { self.pv_info.clone() };
                 ui.label(RichText::new(note).color(if stale { theme::ORANGE } else { theme::TEXT_DIM }).size(10.0));
             }
             if let Some(j) = &self.pv_job {
                 ui.add(egui::ProgressBar::new(j.progress.frac()).text(j.progress.stage()));
             }
-            ui.label(RichText::new("same mesher at the same export resolution (the resolution slider), so it is the surface you will get (no textures). It uses the current look: textures and noise aren't baked here.").color(theme::TEXT_DIM).size(9.5));
+            ui.label(RichText::new(if self.light_view {
+                "low-res view is on: this shows the framing, not the final detail. The export uses the export resolution."
+            } else {
+                "same mesher at the same export resolution (the resolution slider), so it is the surface you will get (no textures). It uses the current look: textures and noise aren't baked here."
+            }).color(theme::TEXT_DIM).size(9.5));
             ui.separator();
             ui.horizontal(|ui| {
                 let lbl = if self.box_place { "[ CLICK A SURFACE... ]" } else { "[ PLACE: click surface ]" };
@@ -2705,8 +3096,16 @@ impl App {
             });
             m.half = m.ext[0].max(m.ext[1]).max(m.ext[2]);
             let mut res = m.resolution as f32;
-            if ui.add(egui::Slider::new(&mut res, 32.0..=1536.0).text("resolution").integer()).changed() {
+            if ui.add(egui::Slider::new(&mut res, 32.0..=1536.0).text("export resolution").integer()).changed() {
                 m.resolution = res as u32;
+            }
+            ui.checkbox(&mut self.light_view, "low-res view (export stays full)").on_hover_text("Eases the load on the GPU while you set up a heavy mesh: the live view is drawn at half size without path tracing, and the surface preview is built at the lower resolution below. The exported mesh is exactly the same. Same switch as the one by the timeline");
+            ui.checkbox(&mut self.gpu_rest, "go easy on the GPU (slower)").on_hover_text(REST_TIP);
+            if self.light_view {
+                let mut pr = self.pv_res as f32;
+                if ui.add(egui::Slider::new(&mut pr, 32.0..=384.0).text("surface preview resolution").integer()).changed() {
+                    self.pv_res = pr as u32;
+                }
             }
             let h = 2.0 * m.half / m.resolution as f32;
             let cells = [(2.0 * m.ext[0] / h).ceil() as u32, (2.0 * m.ext[1] / h).ceil() as u32, (2.0 * m.ext[2] / h).ceil() as u32];
@@ -2748,8 +3147,9 @@ impl App {
                     j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             } else {
+                ui.label(RichText::new(format!("saves to: {} (asks on export)", PathBuf::from(&self.mesh_dir).join(&self.mesh_name).display())).color(theme::TEXT_DIM).size(10.5));
                 if ui.button(RichText::new("[ EXPORT MESH - current frame ]").color(theme::CYAN)).clicked() {
-                    self.start_mesh(false);
+                    self.ask_mesh(false);
                 }
                 ui.separator();
                 ui.label(RichText::new("frozen geometry per frame").color(theme::TEXT_DIM).size(11.0));
@@ -2760,7 +3160,7 @@ impl App {
                     ui.checkbox(&mut self.seq_ply, "PLY");
                 });
                 if ui.button(RichText::new("[ EXPORT MESH SEQUENCE ]").color(theme::CYAN)).clicked() {
-                    self.start_mesh(true);
+                    self.ask_mesh(true);
                 }
             }
         });
@@ -2815,6 +3215,8 @@ impl App {
             ui.label("fps");
             ui.add(egui::DragValue::new(&mut self.scene.anim.fps).range(1..=120));
             ui.checkbox(&mut self.scene.anim.looping, "loop");
+            ui.separator();
+            ui.checkbox(&mut self.light_view, "low-res view").on_hover_text("Work and play animations in a fast half-size view without path tracing. Final renders and mesh exports keep their own full settings");
         });
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 62.0), Sense::click_and_drag());
         let p = ui.painter_at(rect);
@@ -2878,5 +3280,30 @@ impl App {
         let cx = x_of(self.time);
         theme::glow_line(&p, egui::pos2(cx, rect.top()), egui::pos2(cx, rect.bottom()), theme::ORANGE);
         p.text(rect.right_bottom() - egui::vec2(6.0, 3.0), egui::Align2::RIGHT_BOTTOM, "cyan = camera keys | orange = parameter keys | right-click a key to delete", egui::FontId::monospace(9.0), theme::TEXT_DIM);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dolly_step;
+
+    /// zoom toward z = `wall` for `n` wheel notches; the orbit point starts at 3.86 like the stuck scene
+    fn zoom(wall: Option<f32>, n: usize) -> f32 {
+        let (mut z, mut coi) = (0.0f32, 3.86f32);
+        for _ in 0..n {
+            let hit = wall.map_or(-1.0, |w| w - z);
+            let s = dolly_step(hit, coi, 0.075);
+            z += s;
+            if hit > 0.0 { coi = (hit - s).max(1e-7); }
+        }
+        z
+    }
+
+    #[test]
+    fn zoom_is_not_stopped_by_the_orbit_point() {
+        assert!(zoom(Some(5.82), 60) > 5.7, "must reach the real surface, past the old pivot");
+        assert!(zoom(Some(5.82), 400) <= 5.82, "must not jump through a solid wall");
+        assert!(zoom(None, 60) > 10.0, "must keep going through open space");
+        assert!(dolly_step(1.0, 1.0, -0.075) < 0.0);
     }
 }

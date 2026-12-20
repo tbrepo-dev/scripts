@@ -1,6 +1,6 @@
 [package]
 name = "fractal_forge"
-version = "0.2.2"
+version = "0.6.1"
 edition = "2024"
 
 [dependencies]
@@ -15,12 +15,16 @@ rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
+[build-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+
 [profile.release]
 opt-level = 3
 debug = false
 
 [profile.dev]
 opt-level = 2
+overflow-checks = false   # shader hashes wrap on purpose
 
 [profile.dev.package."*"]
 opt-level = 3

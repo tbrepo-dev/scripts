@@ -13,6 +13,8 @@ pub enum Kernel {
 }
 
 pub struct ComputeCtx {
+    /// rest after every batch for as long as it took, so long jobs leave the GPU about half free
+    pub gentle: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     ubuf: wgpu::Buffer,
@@ -110,6 +112,7 @@ impl ComputeCtx {
             mapped_at_creation: false,
         });
         ComputeCtx {
+            gentle: false,
             device: device.clone(),
             queue: queue.clone(),
             ubuf,
@@ -221,6 +224,7 @@ impl ComputeCtx {
         if f_len > 0 {
             enc.copy_buffer_to_buffer(&out_f, 0, &rb_f, 0, (f_len * 4) as u64);
         }
+        let t0 = std::time::Instant::now();
         self.queue.submit(Some(enc.finish()));
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -239,6 +243,9 @@ impl ComputeCtx {
         drop(tx);
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         for _ in rx.iter() {}
+        if self.gentle {
+            std::thread::sleep(t0.elapsed().min(std::time::Duration::from_millis(500)));
+        }
         let mut ov = Vec::new();
         let mut of = Vec::new();
         if v4_len > 0 {

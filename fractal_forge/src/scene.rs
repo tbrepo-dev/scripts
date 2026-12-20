@@ -172,6 +172,25 @@ pub const FRACTALS: &[FractalDef] = &[
             pd!("Funnel depth", 9, -0.3, 0.3, ALL, "0 = off. Terrain that slopes with distance from the set: negative = the space around it sinks away in swirling bands (funnels), positive = the set sits in canyons"),
         ],
     },
+    FractalDef {
+        name: "Lattice Shell",
+        variants: &["Gyroid wall"],
+        max_iters: 5,
+        params: &[
+            pd!("Shell frequency", 0, 0.3, 5.0, ALL, "Size of the big curved walls (higher = tighter)"),
+            pd!("Wall thickness", 1, 0.01, 0.4, ALL, ""),
+            pd!("Warp", 2, 0.0, 0.6, ALL, "Organic bending of the walls"),
+            pd!("Hole size", 3, 0.0, 0.6, ALL, "Hole radius as a fraction of its cell"),
+            pd!("Hole levels", 4, 0.0, 5.0, ALL, "How many sizes of holes (iterations also caps this)"),
+            pd!("Level ratio", 5, 0.2, 0.7, ALL, "Each hole size relative to the one before"),
+            pd!("Lip rounding", 6, 0.0, 2.0, ALL, ""),
+            pd!("Shell offset", 7, -1.0, 1.0, ALL, "Slides the wall: opens one side of the structure, closes the other"),
+            pd!("Rust patches", 8, 0.0, 1.5, ALL, "Pushes areas down the gradient (use orbit colouring)"),
+            pd!("Seed", 9, 0.0, 50.0, ALL, ""),
+            pd!("World radius", 10, 1.0, 20.0, ALL, "The structure ends here: sky shows beyond"),
+            pd!("Hole cell size", 11, 0.1, 2.0, ALL, "Spacing of the biggest holes"),
+        ],
+    },
 ];
 
 // ---------------------------------------------------------------------------
@@ -318,6 +337,9 @@ pub fn default_params(f: usize) -> [f32; 16] {
             p[7] = 0.01;
             p[8] = 0.04;
         }
+        9 => {
+            p[..12].copy_from_slice(&[1.5, 0.085, 0.16, 0.45, 4.0, 0.42, 1.0, 0.25, 1.0, 3.0, 14.0, 0.62]);
+        }
         7 => {
             p[0] = 2.0;
             p[5] = 0.0;
@@ -337,7 +359,7 @@ pub fn default_params(f: usize) -> [f32; 16] {
 }
 
 pub fn default_iters(f: usize) -> u32 {
-    [12, 14, 8, 12, 10, 6, 14, 14, 160][f.min(8)]
+    [12, 14, 8, 12, 10, 6, 14, 14, 160, 4][f.min(9)]
 }
 
 // ---------------------------------------------------------------------------
@@ -382,6 +404,26 @@ fn setup_deep_look(s: &mut Scene) {
     s.tone.exposure = 0.9;
     s.tone.contrast = 1.15;
     s.tone.saturation = 1.0;
+}
+
+/// Lattice shell: the walls shadow the sun from each other, so the near surfaces get their own warm key, a cool
+/// fill from the other side and a light deeper in that separates the background layer
+fn setup_amber_lattice(s: &mut Scene) {
+    // many short steps: at the default 600 x 0.8 rays run out among the small holes and leave dark mush
+    s.march.max_steps = 1400;
+    s.march.step_mult = 0.55;
+    amber_lattice_lights(s);
+}
+
+fn amber_lattice_lights(s: &mut Scene) {
+    let light = |pos, color, intensity, radius| Light { pos, color, intensity, radius, ..Default::default() };
+    s.set_look_lights(vec![
+        light([0.8, 1.05, 0.15], [1.0, 0.82, 0.55], 3.5, 0.95),
+        light([0.2, 0.0, 0.3], [0.55, 0.6, 0.55], 0.7, 1.2),
+        light([0.35, 0.2, 0.95], [0.3, 0.7, 0.8], 1.5, 0.7),
+        light([3.2, 1.2, 2.6], [1.0, 0.85, 0.55], 12.0, 1.3),
+        light([2.8, -0.4, 1.2], [0.35, 0.75, 0.8], 5.0, 0.9),
+    ]);
 }
 
 /// Curated hybrid seeds: a seed + tweaks reproduces a look found with the randomizer.
@@ -454,6 +496,13 @@ pub const PRESETS: &[Preset] = &[
     Preset { extra: Some(setup_deep_look), style: -1, recipe: 2, name: "Hybrid - Fractured slab (seed 5)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
     Preset { extra: Some(setup_deep_look), style: -1, recipe: 3, name: "Hybrid - Shattered rock (seed 25)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
     Preset { extra: Some(setup_deep_look), style: -1, recipe: 4, name: "Hybrid - Lattice cube (seed 40)", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 6, color_scale: 0.8, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: None, style: 3, recipe: -1, name: "Midnight rim - Kleinian caverns", fractal: 1, variant: 1, iters: 12, params: &[], cam_pos: [0.62, 0.76, 0.15], cam_target: [0.2, 0.4, 1.0], palette: 5, color_scale: 0.5, color_offset: 0.0, color_mode: 1, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: None, style: 3, recipe: 2, name: "Midnight rim - Fractured slab", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 5, color_scale: 0.5, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: None, style: 4, recipe: -1, name: "Ember forge - Kleinian caverns", fractal: 1, variant: 1, iters: 12, params: &[], cam_pos: [0.62, 0.76, 0.15], cam_target: [0.2, 0.4, 1.0], palette: 1, color_scale: 0.6, color_offset: 0.0, color_mode: 1, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: None, style: 4, recipe: 1, name: "Ember forge - Hollow vault", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 1, color_scale: 0.6, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: None, style: 5, recipe: 4, name: "HDR glow - Lattice cube", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [2.2, 1.6, -3.0], cam_target: [0.0, 0.0, 0.0], palette: 3, color_scale: 0.25, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: None, style: 5, recipe: 1, name: "HDR glow - Hollow vault", fractal: 7, variant: 0, iters: 14, params: &[], cam_pos: [3.0, 2.2, -4.0], cam_target: [0.0, 0.0, 0.0], palette: 3, color_scale: 0.25, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
+    Preset { extra: Some(setup_amber_lattice), style: 6, recipe: -1, name: "Lattice Shell - Amber", fractal: 9, variant: 0, iters: 5, params: &[(0, 1.2), (1, 0.11), (3, 0.4), (4, 5.0), (6, 0.45), (11, 0.55)], cam_pos: [0.5, 0.55, 0.5], cam_target: [2.0, 0.3, 1.6], palette: 6, color_scale: 1.0, color_offset: 0.0, color_mode: 0, scale: 1.0, rot: [0.0; 3] },
 ];
 
 // ---------------------------------------------------------------------------
@@ -603,10 +652,16 @@ pub struct Shading {
     pub fog_bright: f32,
     /// how blurred the sky is when it tints the haze (env mip level; high = soft gradient, no horizon line)
     pub fog_blur: f32,
+    /// minimum roughness of the reflected environment for non-metals (0 = off): removes hard horizon bands on glossy spheres
+    pub refl_soft: f32,
     /// normal filtering in PIXELS: the lighting reads the surface over this many pixels, so detail too small to
     /// see stops scattering the light ('crumpled paper') while every visible form stays. 1 = off. Scales with
     /// resolution, so big final renders keep proportionally more detail
     pub form_px: f32,
+    /// path traced light bounces (0 = off: fast direct renderer with estimated AO)
+    pub gi_bounces: u32,
+    /// angular radius of the sun in degrees for path traced shadows (bigger = softer)
+    pub sun_soft: f32,
 }
 pub const FOG_MODES: &[&str] = &["Exponential", "Exponential squared", "Linear (start / end)"];
 impl Default for Shading {
@@ -638,7 +693,10 @@ impl Default for Shading {
             fog_sky: false,
             fog_bright: 1.0,
             fog_blur: 3.0,
+            refl_soft: 0.0,
             form_px: 1.0,
+            gi_bounces: 0,
+            sun_soft: 2.0,
         }
     }
 }
@@ -896,6 +954,8 @@ pub struct Light {
     pub volume: f32,
     /// glow size as a multiple of the falloff distance
     pub vol_size: f32,
+    /// placed by a style / cinematic setup, so the next one replaces it. Lights dropped by hand stay
+    pub from_look: bool,
 }
 impl Default for Light {
     fn default() -> Self {
@@ -911,6 +971,7 @@ impl Default for Light {
             soft: 0.4,
             volume: 0.0,
             vol_size: 0.5,
+            from_look: false,
         }
     }
 }
@@ -965,10 +1026,12 @@ impl Default for Vortex {
     }
 }
 
-pub const STYLE_PRESETS: &[&str] = &["Weathered stone (rust + bone)", "Coral bloom (soft subsurface)", "Sapphire vortex (deep blue, warm core)"];
+pub const STYLE_PRESETS: &[&str] = &["Weathered stone (rust + bone)", "Coral bloom (soft subsurface)", "Sapphire vortex (deep blue, warm core)", "Midnight rim (black body, pale edges, indigo haze)", "Ember forge (dark basalt, hot cavities)", "HDR glow (hot highlights, deep dark)", "Amber lattice (bone, rust, teal depths)", "Clean (reset)"];
+/// the neutral style: plain clay, no glow or grade (haze only on the endless Kleinian). Easy to see and quick to draw while finding a view
+pub const STYLE_CLEAN: usize = 7;
 
 /// A look saved by the user: everything about surface, colour, haze and grade,
-/// but not the shape, camera, lights or sky.
+/// plus the sky / sun and the lights that came with the look. Not the shape, camera or hand-placed lights.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UserStyle {
     pub name: String,
@@ -980,6 +1043,11 @@ pub struct UserStyle {
     pub color: Coloring,
     pub tone: Tone,
     pub post: Post,
+    /// None in styles saved before 0.5.3: those get the default sky
+    #[serde(default)]
+    pub light: Option<Lighting>,
+    #[serde(default)]
+    pub lights: Vec<Light>,
 }
 impl UserStyle {
     pub fn from_scene(name: &str, s: &Scene) -> UserStyle {
@@ -993,10 +1061,12 @@ impl UserStyle {
             color: s.color.clone(),
             tone: s.tone.clone(),
             post: s.post.clone(),
+            light: Some(s.light.clone()),
+            lights: s.lights.iter().filter(|l| l.from_look).cloned().collect(),
         }
     }
     pub fn apply(&self, s: &mut Scene) {
-        let bars = s.post.letterbox;
+        s.reset_look();
         s.material = self.material.clone();
         s.fresnel = self.fresnel.clone();
         s.grunge = self.grunge.clone();
@@ -1005,7 +1075,11 @@ impl UserStyle {
         s.color = self.color.clone();
         s.tone = self.tone.clone();
         s.post = self.post.clone();
-        s.post.letterbox = bars;
+        if let Some(l) = &self.light {
+            let transparent_bg = s.light.transparent_bg;
+            s.light = Lighting { transparent_bg, ..l.clone() };
+        }
+        s.set_look_lights(self.lights.clone());
     }
 }
 
@@ -1027,6 +1101,48 @@ pub fn save_user_styles(path: &std::path::Path, v: &[UserStyle]) -> Result<(), S
 pub const LOOK_PRESETS: &[&str] = &["Teal & orange", "Neon night", "Golden hour", "Cold moonlight", "Film noir", "Dreamy glow", "Clean (reset)"];
 
 impl Scene {
+    /// Put everything a look may touch back to its default, so each look starts from the same clean state and
+    /// nothing leaks from the one before. Keeps the shape, camera, hand-placed lights and renderer choices.
+    pub fn reset_look(&mut self) {
+        self.before_cinematic = None;
+        self.material = Material::default();
+        self.fresnel = Fresnel::default();
+        self.grunge = Grunge::default();
+        self.texture = TexLayer::default();
+        self.shading = Shading { gi_bounces: self.shading.gi_bounces, sun_soft: self.shading.sun_soft, ..Default::default() };
+        self.tone = Tone::default();
+        self.post = Post::default();
+        self.light = Lighting {
+            // the file stays loaded so the HDRI sky is one click away; transparent background is an output setting
+            hdri_path: std::mem::take(&mut self.light.hdri_path),
+            hdri_clamp: self.light.hdri_clamp,
+            transparent_bg: self.light.transparent_bg,
+            ..Default::default()
+        };
+        self.lights.retain(|l| !l.from_look);
+        self.color = Coloring::default();
+    }
+
+    /// Colour mapping that suits the current shape (taken from its preset), for what a style leaves open
+    fn shape_coloring(&mut self, style: i32) {
+        let (f, v) = (self.fractal, self.variant);
+        let find = |t: &dyn Fn(&Preset) -> bool| PRESETS.iter().find(|p| p.fractal == f && t(p));
+        let hit = find(&|p| p.variant == v && p.style == style).or_else(|| find(&|p| p.style == style)).or_else(|| find(&|p| p.variant == v)).or_else(|| find(&|_| true));
+        if let Some(p) = hit {
+            self.set_palette(p.palette);
+            self.color.scale = p.color_scale;
+            self.color.offset = p.color_offset;
+            self.color.mode = p.color_mode;
+        }
+    }
+
+    /// Replace the lights of the previous look; lights dropped by hand stay
+    fn set_look_lights(&mut self, lights: Vec<Light>) {
+        self.lights.retain(|l| !l.from_look);
+        let room = MAX_LIGHTS.saturating_sub(self.lights.len());
+        self.lights.extend(lights.into_iter().take(room).map(|l| Light { from_look: true, ..l }));
+    }
+
     /// one-click cinematic setup for any fractal: dark stage sky, depth fog scaled to the subject distance,
     /// a warm key and a cool fill light placed relative to the camera, and a graded look
     pub fn apply_cinematic(&mut self, dist: f32) {
@@ -1044,10 +1160,55 @@ impl Scene {
         sh.fog_scatter = 0.3;
         let (r, u, f) = self.camera.basis();
         let c = self.camera.position();
-        self.lights.clear();
         let mk = |p: Vec3, col: [f32; 3], k: f32, rad: f32| Light { pos: p.to_array(), color: col, intensity: k, radius: rad, ..Default::default() };
-        self.lights.push(mk(c + f * d * 0.55 - r * d * 0.35 + u * d * 0.25, [1.0, 0.62, 0.3], 9.0, d * 0.3));
-        self.lights.push(mk(c + f * d * 0.7 + r * d * 0.4 - u * d * 0.05, [0.3, 0.65, 1.0], 7.0, d * 0.35));
+        self.set_look_lights(vec![
+            mk(c + f * d * 0.55 - r * d * 0.35 + u * d * 0.25, [1.0, 0.62, 0.3], 9.0, d * 0.3),
+            mk(c + f * d * 0.7 + r * d * 0.4 - u * d * 0.05, [0.3, 0.65, 1.0], 7.0, d * 0.35),
+        ]);
+    }
+
+    pub fn cinematic_on(&mut self, dist: f32) {
+        if self.before_cinematic.is_none() {
+            self.before_cinematic = Some(Box::new(BeforeCinematic {
+                light: self.light.clone(),
+                shading: self.shading.clone(),
+                tone: self.tone.clone(),
+                post: self.post.clone(),
+                lights: self.lights.iter().filter(|l| l.from_look).cloned().collect(),
+            }));
+        }
+        self.apply_cinematic(dist);
+    }
+
+    /// Undo `cinematic_on`: puts back only what it replaced, so other edits made since then stay
+    pub fn cinematic_off(&mut self) {
+        let Some(b) = self.before_cinematic.take() else { return };
+        let (l, s) = (&mut self.light, &mut self.shading);
+        l.sky = b.light.sky;
+        l.show_bg = b.light.show_bg;
+        l.env_intensity = b.light.env_intensity;
+        l.sun_intensity = b.light.sun_intensity;
+        s.fog_mode = b.shading.fog_mode;
+        s.fog_density = b.shading.fog_density;
+        s.fog_use_sky = b.shading.fog_use_sky;
+        s.fog_bright = b.shading.fog_bright;
+        s.fog_scatter = b.shading.fog_scatter;
+        self.tone = b.tone;
+        self.post = b.post;
+        self.set_look_lights(b.lights);
+    }
+
+    /// two tinted point lights placed relative to the camera (key and fill) for the hybrid fractals
+    pub fn tinted_lights(&mut self, key: [f32; 3], fill: [f32; 3], k: f32) {
+        if self.fractal != 7 { return; }   // the Kleinians are lit well by the sun alone
+        let d = 4.0;
+        let (r, u, f) = self.camera.basis();
+        let c = self.camera.position();
+        let mk = |p: Vec3, col: [f32; 3], i: f32, rad: f32| Light { pos: p.to_array(), color: col, intensity: i, radius: rad, ..Default::default() };
+        self.set_look_lights(vec![
+            mk(c + f * d * 0.55 - r * d * 0.35 + u * d * 0.25, key, k, d * 0.3),
+            mk(c + f * d * 0.7 + r * d * 0.4 - u * d * 0.05, fill, k * 0.7, d * 0.35),
+        ]);
     }
 
     /// one-click cinematic grade: post stack + tone curve (leaves lights / environment alone)
@@ -1058,6 +1219,7 @@ impl Scene {
         let (p, t) = (&mut self.post, &mut self.tone);
         t.contrast = 1.05;
         t.saturation = 1.1;
+        t.mode = 0;
         match i {
             0 => {
                 p.bloom = 0.35; p.bloom_radius = 0.05; p.bloom_threshold = 1.0; p.halation = 0.25; p.chroma = 0.25; p.vignette = 0.45; p.grain = 0.25;
@@ -1376,6 +1538,17 @@ pub struct Scene {
     pub home: Camera,
     pub camera: Camera,
     pub anim: Animation,
+    /// what the cinematic setup replaced; Some = it is on and can be switched off
+    pub before_cinematic: Option<Box<BeforeCinematic>>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct BeforeCinematic {
+    light: Lighting,
+    shading: Shading,
+    tone: Tone,
+    post: Post,
+    lights: Vec<Light>,
 }
 
 impl Default for Scene {
@@ -1405,6 +1578,7 @@ impl Default for Scene {
             home: Camera::default(),
             camera: Camera::default(),
             anim: Animation::default(),
+            before_cinematic: None,
         };
         s.apply_preset(&PRESETS[0]);
         s
@@ -1413,6 +1587,9 @@ impl Default for Scene {
 
 impl Scene {
     pub fn apply_preset(&mut self, p: &Preset) {
+        self.reset_look();
+        self.clip = Clip::default();
+        self.camera.aperture = 0.0;
         self.fractal = p.fractal;
         self.variant = p.variant;
         self.iterations = p.iters;
@@ -1425,6 +1602,7 @@ impl Scene {
         if p.recipe >= 0 {
             self.apply_recipe(p.recipe as usize);
         }
+        self.march = March::default();
         self.noise = Noise::default();
         self.texture = TexLayer::default();
         self.scale = p.scale;
@@ -1433,7 +1611,7 @@ impl Scene {
         self.color.offset = p.color_offset;
         self.color.mode = p.color_mode;
         // Kleinian distance estimates under-read by varying amounts: a wide AO radius paints swirls on the smooth spheres
-        if p.fractal == 1 && p.variant < 2 && p.style < 0 { self.shading.ao_radius = 0.015; }
+        if p.fractal == 1 && p.variant <= 2 && p.style < 0 { self.shading.ao_radius = 0.015; self.shading.refl_soft = 0.5; }
         self.camera.look_at(p.cam_pos, p.cam_target);
         self.camera.fov = 60.0;
         self.home = self.camera.clone();
@@ -1567,9 +1745,60 @@ impl Scene {
         }
     }
 
-    /// One-click complete look (material + colour + AO tint + haze + grade).
+    /// One-click complete look (material + colour + AO tint + haze + sky + lights + grade).
+    /// Always the same result, whatever look was on before.
     pub fn apply_style(&mut self, i: usize) {
+        self.reset_look();
+        self.shape_coloring(i as i32);
         match i {
+            STYLE_CLEAN => {
+                // the reset already removed everything else; open up the shadows so interiors can be read
+                self.apply_material(0);
+                let sh = &mut self.shading;
+                sh.gi_bounces = 0;   // path tracing is too slow to fly around in
+                sh.shadow_strength = 0.8;
+                sh.ao_strength = 1.2;
+                if self.fractal == 1 { sh.ao_radius = 0.015; }
+                if self.fractal == 1 && self.variant == 1 {
+                    // repeats forever: without some haze the far copies bury the near shape in noise
+                    sh.fog_mode = 1; sh.fog_density = 0.5; sh.fog_sky = true; sh.fog_use_sky = false; sh.fog_col = [0.42, 0.47, 0.52];
+                }
+                self.light.env_intensity = 1.1;
+                // one clay tone: the orbit colours break up the forms like camouflage
+                self.color.grad_on = true;
+                self.color.stops = [(0.0, [0.40, 0.38, 0.35]), (1.0, [0.52, 0.50, 0.46])].iter().map(|&(pos, col)| GradStop { pos, col }).collect();
+                self.tone.saturation = 1.0;
+            }
+            6 => {
+                // amber lattice: hard warm key, teal shadows, deep cavities, clean (no grain, little haze)
+                self.apply_material(0);
+                self.color.grad_on = true;
+                self.color.grad_wrap = 2;
+                self.color.mode = 0;
+                self.color.scale = 1.0;
+                self.color.offset = 0.0;
+                self.color.stops = [(0.0, [0.012, 0.055, 0.06]), (0.22, [0.09, 0.045, 0.02]), (0.46, [0.56, 0.14, 0.015]), (0.72, [0.66, 0.40, 0.10]), (1.0, [0.86, 0.72, 0.44])]
+                    .iter().map(|&(pos, col)| GradStop { pos, col }).collect();
+                let sh = &mut self.shading;
+                sh.roughness = 0.52; sh.metallic = 0.08; sh.spec = 0.7; sh.reflect = 0.12; sh.refl_soft = 0.6;
+                sh.ao_strength = 1.25; sh.ao_radius = 0.16; sh.ao_tint = [1.0, 1.25, 1.35]; sh.ao_bounce = false;
+                sh.shadows = true; sh.shadow_strength = 0.95; sh.shadow_softness = 14.0;
+                sh.fog_mode = 1; sh.fog_density = 0.16; sh.fog_start = 0.0; sh.fog_end = 3.0;
+                sh.fog_sky = true; sh.fog_use_sky = false; sh.fog_col = [0.30, 0.23, 0.12]; sh.fog_bright = 1.0;
+                self.light.sun_az = 215.0;
+                self.light.sun_el = 48.0;
+                self.light.sun_intensity = 5.0;
+                self.light.sun_color = [1.0, 0.86, 0.62];
+                self.light.sun_from_sky = false;
+                self.light.env_intensity = 0.8;
+                let p = &mut self.post;
+                *p = Post::default();
+                p.bloom = 0.12; p.bloom_threshold = 1.4; p.vignette = 0.35;
+                p.shadow_col = [0.2, 0.5, 0.55]; p.shadow_amt = 0.3; p.high_col = [1.0, 0.78, 0.45]; p.high_amt = 0.25;
+                // these lights are placed for the lattice shell; on other shapes the sun does the work
+                if self.fractal == 9 { amber_lattice_lights(self); }
+                self.tone.exposure = 0.8; self.tone.contrast = 1.08; self.tone.saturation = 0.95;
+            }
             0 => {
                 // weathered stone / rust: pale worn ridges, rust-brown grime in the cavities, warm shadows
                 self.apply_material(7);
@@ -1584,7 +1813,7 @@ impl Scene {
                 sh.ao_strength = 1.5; sh.ao_radius = 0.08; sh.ao_tint = [1.0, 1.35, 2.1]; sh.ao_bounce = false;
                 sh.roughness = 0.6; sh.spec = 0.6; sh.reflect = 0.15;
                 // haze tinted by the (blurred) sky; it covers the sky too, so holes show the same soft haze, never the raw sky / sun
-                sh.fog_mode = 1; sh.fog_density = 0.3; sh.fog_start = 0.0; sh.fog_end = 3.0;
+                sh.fog_mode = 1; sh.fog_density = 0.14; sh.fog_start = 0.0; sh.fog_end = 3.0;
                 sh.fog_sky = true; sh.fog_use_sky = true; sh.fog_bright = 1.0; sh.fog_blur = 9.0;
                 self.apply_look(2);
                 self.tone.exposure = 1.25;
@@ -1601,20 +1830,20 @@ impl Scene {
                 let depth = if self.fractal == 8 { (self.params[5] * 1.5).max(0.002) } else { 0.05 };
                 let m = &mut self.material;
                 m.wrap = 0.3; m.sheen = 0.35;
-                m.scatter = 0.8; m.scatter_col = [1.0, 0.42, 0.35]; m.scatter_depth = depth; m.scatter_soft = 0.7;
+                m.scatter = 0.0; m.scatter_col = [1.0, 0.42, 0.35]; m.scatter_depth = depth; m.scatter_soft = 0.7;
                 let sh = &mut self.shading;
                 sh.roughness = 0.45; sh.spec = 0.5; sh.reflect = 0.2; sh.metallic = 0.0;
                 sh.ao_strength = 1.0; sh.ao_tint = [1.25, 1.8, 1.0];
                 sh.ao_bounce = false;
                 sh.ao_radius = 0.03;   // DE-based AO is only trustworthy close to the surface: larger radii blotch Kleinians
-                sh.form_px = 2.5;   // lighting ignores sub-pixel wrinkles (the 'crumpled paper' fix) but keeps every visible form
+                sh.form_px = 1.0;   // no normal filtering: it softens the fine detail; use more samples / resolution instead
                 sh.fog_mode = 1; sh.fog_density = 0.25; sh.fog_start = 0.0; sh.fog_end = 3.0;
                 sh.fog_sky = true; sh.fog_use_sky = false; sh.fog_col = [0.32, 0.16, 0.38]; sh.fog_bright = 1.0;
                 self.apply_look(5);
                 let p = &mut self.post;
                 p.bloom = 0.35; p.bloom_threshold = 1.0; p.halation = 0.15; p.vignette = 0.45;
                 p.shadow_col = [0.45, 0.2, 0.6]; p.shadow_amt = 0.5; p.high_col = [1.0, 0.62, 0.42]; p.high_amt = 0.35;
-                self.tone.exposure = 0.85; self.tone.contrast = 1.15; self.tone.saturation = 1.2;
+                self.tone.exposure = 1.4; self.tone.contrast = 1.15; self.tone.saturation = 1.2;
             }
             2 => {
                 // sapphire vortex: glossy blue ceramic with pearl highlights, navy depth, warm glow from the core
@@ -1629,6 +1858,7 @@ impl Scene {
                 let sh = &mut self.shading;
                 sh.roughness = 0.3; sh.spec = 1.2; sh.reflect = 0.45; sh.metallic = 0.0;
                 sh.ao_strength = 1.3; sh.ao_tint = [1.8, 1.4, 1.0]; sh.ao_bounce = false;
+                sh.ao_radius = 0.03; sh.refl_soft = 0.55;
                 sh.fog_mode = 1; sh.fog_density = 0.35; sh.fog_start = 0.0; sh.fog_end = 3.0;
                 sh.fog_sky = true; sh.fog_use_sky = false; sh.fog_col = [0.015, 0.03, 0.09]; sh.fog_bright = 1.0;
                 self.apply_look(0);
@@ -1636,6 +1866,78 @@ impl Scene {
                 p.bloom = 0.55; p.bloom_threshold = 0.9; p.halation = 0.3; p.vignette = 0.55;
                 p.shadow_col = [0.1, 0.2, 0.55]; p.shadow_amt = 0.5; p.high_col = [1.0, 0.82, 0.6]; p.high_amt = 0.45;
                 self.tone.exposure = 1.0; self.tone.contrast = 1.15; self.tone.saturation = 1.15;
+            }
+            3 => {
+                // midnight rim: near-black bodies, every edge lit pale blue-white, indigo haze, strong glow, scope bars
+                self.apply_material(0);
+                self.set_palette(5);
+                self.color.a = [0.025, 0.025, 0.06];
+                self.color.b = [0.03, 0.03, 0.08];
+                self.color.scale = 0.5;
+                let g = &mut self.grunge;
+                g.edge = 1.8; g.dirt = 0.0; g.curv_px = 10.0; g.rough = 0.3; g.bump = 0.2; g.scale = 12.0; g.albedo_var = 0.15;
+                g.edge_gain = 3.6; g.edge_col = [0.93, 0.95, 1.0]; g.edge_metal = 0.0;
+                let f = &mut self.fresnel;
+                f.amount = 0.45; f.power = 3.5; f.color = [0.78, 0.82, 1.0]; f.dark = 0.0;
+                let sh = &mut self.shading;
+                sh.roughness = 0.5; sh.spec = 0.5; sh.reflect = 0.1; sh.metallic = 0.0;
+                sh.ao_strength = 1.6; sh.ao_radius = 0.02; sh.ao_tint = [1.0, 1.0, 1.0]; sh.ao_bounce = false;
+                sh.fog_mode = 1; sh.fog_density = 0.12; sh.fog_start = 0.0; sh.fog_end = 3.0;
+                sh.fog_sky = true; sh.fog_use_sky = false; sh.fog_col = [0.04, 0.035, 0.16]; sh.fog_bright = 0.22;
+                self.light.sky = SkyKind::Cinema;
+                self.light.env_intensity = 0.3;
+                self.light.sun_intensity = 4.0;
+                self.light.sun_az = 200.0; self.light.sun_el = 25.0;
+                self.tinted_lights([0.75, 0.82, 1.0], [0.35, 0.2, 1.0], 7.0);
+                self.apply_look(1);
+                let p = &mut self.post;
+                p.bloom = 0.9; p.bloom_radius = 0.07; p.bloom_threshold = 0.55; p.halation = 0.1; p.chroma = 0.15; p.vignette = 0.6; p.grain = 0.25; p.letterbox = 2.35;
+                p.shadow_col = [0.12, 0.1, 0.45]; p.shadow_amt = 0.6; p.high_col = [0.8, 0.85, 1.0]; p.high_amt = 0.3;
+                self.tone.exposure = 1.7; self.tone.contrast = 1.3; self.tone.saturation = 0.8;
+            }
+            4 => {
+                // ember forge: dark basalt with white-hot rims and orange fire in the cavities, smoky red haze
+                self.apply_material(7);
+                self.set_palette(1);
+                self.color.a = [0.05, 0.035, 0.03];
+                self.color.b = [0.06, 0.04, 0.03];
+                self.color.scale = 0.6;
+                let g = &mut self.grunge;
+                g.edge = 1.5; g.dirt = 1.6; g.curv_px = 11.0; g.rough = 0.4; g.bump = 0.3; g.scale = 8.0; g.albedo_var = 0.3;
+                g.edge_gain = 2.6; g.edge_col = [1.0, 0.72, 0.4]; g.edge_metal = 0.0;
+                g.dirt_gain = 3.0; g.dirt_col = [1.0, 0.28, 0.04]; g.dirt_rough = 0.6;
+                let sh = &mut self.shading;
+                sh.roughness = 0.6; sh.spec = 0.5; sh.reflect = 0.1; sh.metallic = 0.0;
+                sh.ao_strength = 1.4; sh.ao_radius = 0.02; sh.ao_tint = [0.8, 1.4, 2.4]; sh.ao_bounce = false;
+                sh.fog_mode = 1; sh.fog_density = 0.12; sh.fog_start = 0.0; sh.fog_end = 3.0;
+                sh.fog_sky = true; sh.fog_use_sky = false; sh.fog_col = [0.16, 0.04, 0.015]; sh.fog_bright = 0.25;
+                self.light.sky = SkyKind::Cinema;
+                self.light.env_intensity = 0.2;
+                self.light.sun_intensity = 6.0;
+                self.light.sun_az = 30.0; self.light.sun_el = 20.0;
+                self.tinted_lights([1.0, 0.55, 0.22], [0.9, 0.2, 0.05], 18.0);
+                self.apply_look(2);
+                let p = &mut self.post;
+                p.bloom = 0.8; p.bloom_radius = 0.06; p.bloom_threshold = 0.6; p.halation = 0.7; p.vignette = 0.55; p.grain = 0.25; p.letterbox = 2.0;
+                p.shadow_col = [0.25, 0.08, 0.05]; p.shadow_amt = 0.5; p.high_col = [1.0, 0.6, 0.3]; p.high_amt = 0.5;
+                self.tone.exposure = 2.0; self.tone.contrast = 1.25; self.tone.saturation = 1.1;
+            }
+            5 => {
+                // HDR glow: deep darks and a few very hot highlights that bloom (made to be rendered as HDR10)
+                self.apply_material(1);
+                self.set_palette(3);
+                self.color.scale = 0.25;
+                self.color.offset = 0.1;
+                self.apply_cinematic(4.0);
+                for l in self.lights.iter_mut().filter(|l| l.from_look) { l.intensity *= 4.0; }
+                let sh = &mut self.shading;
+                sh.roughness = 0.4; sh.spec = 1.2; sh.reflect = 0.3; sh.ao_strength = 1.4; sh.ao_radius = 0.02; sh.refl_soft = 0.4;
+                sh.fog_density *= 0.8;
+                self.apply_look(1);
+                let p = &mut self.post;
+                p.bloom = 1.25; p.bloom_radius = 0.09; p.bloom_threshold = 0.7; p.halation = 0.5; p.chroma = 0.2; p.vignette = 0.5; p.grain = 0.15;
+                p.shadow_col = [0.05, 0.3, 0.4]; p.shadow_amt = 0.6; p.high_col = [1.0, 0.7, 0.4]; p.high_amt = 0.5;
+                self.tone.exposure = 1.0; self.tone.contrast = 1.3; self.tone.saturation = 1.1;
             }
             _ => {}
         }
@@ -1816,5 +2118,122 @@ impl Animation {
         let times: Vec<f32> = keys.iter().map(|k| k.t).collect();
         let vals: Vec<Vec<f32>> = keys.iter().map(|k| k.vals.clone()).collect();
         eval_track(&times, &vals, t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn js(s: &Scene) -> serde_json::Value {
+        serde_json::to_value(s).unwrap()
+    }
+
+    #[test]
+    fn dump_golden() {
+        let Ok(path) = std::env::var("FF_GOLDEN") else { return };
+        let mut v = Vec::new();
+        for p in PRESETS {
+            let mut s = Scene::default();
+            s.apply_preset(p);
+            v.push((p.name.to_string(), js(&s)));
+        }
+        for i in 0..STYLE_PRESETS.len() {
+            let mut s = Scene::default();
+            s.apply_style(i);
+            v.push((format!("style {i}"), js(&s)));
+        }
+        std::fs::write(path, serde_json::to_string(&v).unwrap()).unwrap();
+    }
+
+    /// a scene with every look-related section changed by hand
+    fn messy(mut s: Scene) -> Scene {
+        s.apply_material(13);
+        s.apply_cinematic(2.0);
+        s.texture.apply_preset(5);
+        s.shading.form_px = 4.0;
+        s.shading.refl_soft = 0.9;
+        s.color.blur_px = 3.0;
+        s.color.mode = 5;
+        s.tone.mode = 2;
+        s.light.turbidity = 7.0;
+        s.post.letterbox = 2.35;
+        s
+    }
+
+    #[test]
+    fn styles_do_not_inherit() {
+        for p in PRESETS {
+            for b in 0..STYLE_PRESETS.len() {
+                let mut base = Scene::default();
+                base.apply_preset(p);
+                let mut want = base.clone();
+                want.apply_style(b);
+                for a in 0..STYLE_PRESETS.len() {
+                    let mut s = base.clone();
+                    s.apply_style(a);
+                    s.apply_style(b);
+                    assert_eq!(js(&s), js(&want), "{}: style {a} leaks into {b}", p.name);
+                    let mut s = messy(s);
+                    s.apply_style(b);
+                    assert_eq!(js(&s), js(&want), "{}: hand edits leak into {b}", p.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn presets_do_not_inherit() {
+        for b in PRESETS {
+            let mut want = Scene::default();
+            want.apply_preset(b);
+            for a in PRESETS {
+                let mut s = Scene::default();
+                s.apply_preset(a);
+                let mut s = messy(s);
+                s.clip.on = true;
+                s.camera.aperture = 0.1;
+                s.apply_preset(b);
+                assert_eq!(js(&s), js(&want), "{} leaks into {}", a.name, b.name);
+            }
+        }
+    }
+
+    #[test]
+    fn cinematic_switches_off_cleanly() {
+        for p in PRESETS {
+            for i in 0..STYLE_PRESETS.len() {
+                let mut before = Scene::default();
+                before.apply_preset(p);
+                before.apply_style(i);
+                let mut s = before.clone();
+                s.cinematic_on(2.0);
+                s.cinematic_on(3.0);
+                s.apply_look(4);
+                // the switch must survive saving and loading the scene
+                let mut s: Scene = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+                s.cinematic_off();
+                assert_eq!(js(&s), js(&before), "{} style {i}", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn user_style_round_trip() {
+        let mut src = Scene::default();
+        src.apply_preset(&PRESETS[31]);
+        src.apply_style(4);
+        src.lights.push(Light { intensity: 1.5, ..Default::default() }); // by hand: must not be saved
+        let st = UserStyle::from_scene("x", &src);
+        let st: UserStyle = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+        for a in 0..STYLE_PRESETS.len() {
+            let mut s = src.clone();
+            s.apply_style(a);
+            assert_eq!(s.lights.iter().filter(|l| !l.from_look).count(), 1, "hand-placed light lost");
+            st.apply(&mut s);
+            let (x, y) = (UserStyle::from_scene("x", &s), UserStyle::from_scene("x", &src));
+            assert_eq!(serde_json::to_value(x).unwrap(), serde_json::to_value(y).unwrap());
+            assert_eq!(s.lights.len(), src.lights.len());
+        }
     }
 }
